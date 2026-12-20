@@ -1,3 +1,7 @@
+## v0.3.25
+
+- Mobile combined list uses stacked account cards. Other Details tables keep a horizontal scroll instead of letter-stacked headers. Live Voice docs fold under a summary.
+
 ## v0.3.24
 
 - Headers: Last used Live, Text fill-first #1, Next Live. Columns: Live order and Text fill-first #. Show text priority 0 as an explicit rank. Text-only Codex accounts stay visible. Duplicate Team/Plus labels get a privacy-safe suffix. Weekly/five-hour bars stay labelled as text quota.

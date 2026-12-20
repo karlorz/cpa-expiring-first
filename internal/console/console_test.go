@@ -212,7 +212,7 @@ func TestPageKeepsKeyInMemoryOnly(t *testing.T) {
 func TestPageIsResponsive(t *testing.T) {
 	for _, want := range []string{
 		"overflow-x: hidden",
-		".table-wrap { width: 100%; max-width: 100%; overflow-x: auto; }",
+		".table-wrap { width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }",
 		"overflow-wrap: anywhere",
 		"word-break: break-word",
 		"text-overflow: ellipsis",
@@ -222,6 +222,10 @@ func TestPageIsResponsive(t *testing.T) {
 		"Last used Live",
 		"fill_first_assigned",
 		"prio ",
+		"account-cards",
+		"account-card",
+		"max-width: 720px",
+		"How Live Voice scheduling works",
 	} {
 		if !strings.Contains(StatusHTML, want) {
 			t.Errorf("page is missing responsive rule %q", want)

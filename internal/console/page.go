@@ -42,8 +42,16 @@ const StatusHTML = `<!doctype html>
   .metric { background: var(--surface-subtle); border-radius: var(--radius); padding: 0.6rem 0.75rem; min-width: 0; }
   .metric .label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--text-muted); overflow-wrap: anywhere; }
   .metric .value { font-size: 1.05rem; font-weight: 600; font-family: var(--mono); overflow-wrap: anywhere; }
-  .table-wrap { width: 100%; max-width: 100%; overflow-x: auto; }
-  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+  .table-wrap { width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.85rem; min-width: 48rem; }
+  #combined-accounts .table-wrap table { min-width: 0; }
+  .account-cards { display: none; }
+  .account-card { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.75rem; background: var(--surface-subtle); display: grid; gap: 0.5rem; min-width: 0; }
+  .account-card-meta { display: flex; flex-wrap: wrap; gap: 0.35rem 0.75rem; align-items: baseline; }
+  .account-card .file-cell { max-width: 100%; }
+  .account-card .usage { min-width: 0; }
+  details.docs { margin-top: 0.5rem; }
+  details.docs > summary { cursor: pointer; color: var(--text-muted); font-size: 0.85rem; font-weight: 600; }
   th, td { text-align: left; padding: 0.45rem 0.5rem; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }
   .file-cell, .ff-cell { display: flex; flex-direction: column; min-width: 0; max-width: 18rem; }
   .ff-cell { max-width: 7rem; }
@@ -84,9 +92,12 @@ const StatusHTML = `<!doctype html>
   .row-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; }
   body.embed .details, body.embed .mgmt { display: none !important; }
   body.embed { padding: 0.75rem; }
-  @media (max-width: 480px) {
+  @media (max-width: 720px) {
     body { padding: 0.75rem; }
     h1 { font-size: 1.2rem; }
+    .grid { grid-template-columns: 1fr 1fr; }
+    #combined-accounts .table-wrap { display: none; }
+    .account-cards { display: grid; gap: 0.75rem; }
   }
 </style>
 </head>
@@ -130,7 +141,10 @@ const StatusHTML = `<!doctype html>
     </section>
     <section style="margin-top:1rem">
       <h2>Live Voice</h2>
-      <p class="muted">Live next pick follows live_auth_ids / live_oauth_ids among host-enabled credentials when that list is set. With no list, all available Codex OAuth credentials are used in host fill-first order (larger account priority first). If none are available, Live stays with the host scheduler. Disabled, cooling, and Live usage_limit_reached accounts are skipped. In use is the last Live pick from the last two minutes. Last used stays until a later Live pick; both survive a plugin reload when live_state_file is set. Host listing often omits Codex Live weekly 429s; StatusMessage resets_at is kept when present, and a later POST /v1/realtime/calls 429 in live_access_log is remembered for 1h when Codex omitted resets_at. A listing that still shows the account without usage_limit_reached drops unconfirmed remembers longer than 1h. Host fill-first is CPA account priority (larger = higher); write_priorities sets exhausted weekly text accounts to 0, so those rows can still be Live-eligible while fill-first skips them.</p>
+      <details class="docs">
+        <summary>How Live Voice scheduling works</summary>
+        <p class="muted">Live next pick follows live_auth_ids / live_oauth_ids among host-enabled credentials when that list is set. With no list, all available Codex OAuth credentials are used in host fill-first order (larger account priority first). If none are available, Live stays with the host scheduler. Disabled, cooling, and Live usage_limit_reached accounts are skipped. In use is the last Live pick from the last two minutes. Last used stays until a later Live pick; both survive a plugin reload when live_state_file is set. Host listing often omits Codex Live weekly 429s; StatusMessage resets_at is kept when present, and a later POST /v1/realtime/calls 429 in live_access_log is remembered for 1h when Codex omitted resets_at. A listing that still shows the account without usage_limit_reached drops unconfirmed remembers longer than 1h. Host fill-first is CPA account priority (larger = higher); write_priorities sets exhausted weekly text accounts to 0, so those rows can still be Live-eligible while fill-first skips them.</p>
+      </details>
       <div class="grid" id="live-metrics"></div>
       <h2 style="margin-top:1rem">Recent Live decisions</h2>
       <p class="muted">Last 32 Live picks, rejects, and skips. Credential labels and skip reasons only.</p>
@@ -224,6 +238,43 @@ const StatusHTML = `<!doctype html>
     if (!id) { return ''; }
     var parts = String(id).split(/[/\\]/);
     return parts[parts.length - 1] || String(id);
+  }
+
+  function rolePills(account) {
+    var role = el('div');
+    if (account.in_use) { role.appendChild(el('span', 'pill ok', 'in use')); }
+    else if (account.selected) { role.appendChild(el('span', 'pill info', 'selected')); }
+    if (account.next_live) { role.appendChild(el('span', 'pill info', 'next Live')); }
+    if (account.first_priority) { role.appendChild(el('span', 'pill ok', 'text #1')); }
+    if (account.pinned) { role.appendChild(el('span', 'pill info', 'Pinned')); }
+    if (account.scope === 'Text only' || !account.order) { role.appendChild(el('span', 'muted', 'Text only')); }
+    if (!role.childNodes.length) { role.appendChild(el('span', 'muted', '—')); }
+    return role;
+  }
+
+  function accountCard(account, data) {
+    var card = el('div', 'account-card');
+    card.appendChild(accountNameCell(account));
+    var meta = el('div', 'account-card-meta');
+    meta.appendChild(el('div', 'muted', 'Live order ' + (account.order ? '#' + account.order : '—')));
+    var ff = el('div', 'muted');
+    if (account.fill_first_assigned) {
+      ff.textContent = 'Text fill-first ' + (account.fill_first_order ? '#' + account.fill_first_order + ' · ' : '') + 'prio ' + String(account.fill_first);
+    } else {
+      ff.textContent = 'Text fill-first —';
+    }
+    meta.appendChild(ff);
+    card.appendChild(meta);
+    card.appendChild(rolePills(account));
+    var state = el('div');
+    var okState = account.host_state === 'eligible' || account.host_state === 'live next' || account.host_state === 'fill-first';
+    state.appendChild(el('span', okState ? 'pill ok' : 'pill warn', account.host_state || '—'));
+    if (account.warning) { state.appendChild(el('div', 'muted', account.warning)); }
+    card.appendChild(state);
+    card.appendChild(usageCell(account.weekly_window, '—', true, 'Text weekly'));
+    card.appendChild(usageCell(account.five_hour_window, '—', true, 'Text 5-hour'));
+    card.appendChild(pinControls(account, data));
+    return card;
   }
 
   function accountNameCell(account) {
@@ -459,14 +510,7 @@ const StatusHTML = `<!doctype html>
     }
 
     var combinedRows = (data.combined_accounts || []).map(function (account) {
-      var role = el('div');
-      if (account.in_use) { role.appendChild(el('span', 'pill ok', 'in use')); }
-      else if (account.selected) { role.appendChild(el('span', 'pill info', 'selected')); }
-      if (account.next_live) { role.appendChild(el('span', 'pill info', 'next Live')); }
-      if (account.first_priority) { role.appendChild(el('span', 'pill ok', 'text #1')); }
-      if (account.pinned) { role.appendChild(el('span', 'pill info', 'Pinned')); }
-      if (account.scope === 'Text only' || !account.order) { role.appendChild(el('span', 'muted', 'Text only')); }
-      if (!role.childNodes.length) { role.appendChild(el('span', 'muted', '—')); }
+      var role = rolePills(account);
       var state = el('div');
       var okState = account.host_state === 'eligible' || account.host_state === 'live next' || account.host_state === 'fill-first';
       state.appendChild(el('span', okState ? 'pill ok' : 'pill warn', account.host_state || '—'));
@@ -490,11 +534,13 @@ const StatusHTML = `<!doctype html>
         pinControls(account, data)
       ];
     });
-    replace(document.getElementById('combined-accounts'), [
-      combinedRows.length
-        ? table(['Live order', 'Text fill-first #', 'Account', 'Role', 'Host state', 'Weekly', 'Five-hour', 'Pins'], combinedRows)
-        : el('div', 'empty', 'No Codex accounts on this host. Quota from other providers stays in Details.')
-    ]);
+    var cards = el('div', 'account-cards');
+    (data.combined_accounts || []).forEach(function (account) {
+      cards.appendChild(accountCard(account, data));
+    });
+    replace(document.getElementById('combined-accounts'), combinedRows.length
+      ? [table(['Live order', 'Text fill-first #', 'Account', 'Role', 'Host state', 'Weekly', 'Five-hour', 'Pins'], combinedRows), cards]
+      : [el('div', 'empty', 'No Codex accounts on this host. Quota from other providers stays in Details.')]);
 
     var readings = data.readings || 0;
     var outcomes = data.probe_outcomes || 0;
