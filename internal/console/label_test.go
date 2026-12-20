@@ -16,7 +16,10 @@ func TestCredentialLabelUsesOperatorNames(t *testing.T) {
 	if got := credentialLabel("plus-account.json", "plus"); got != "Plus" {
 		t.Errorf("plus plan label = %q, want Plus", got)
 	}
-	if got := credentialLabel("token-file.json", "plus"); got != "Account" {
-		t.Errorf("token filename = %q, want Account", got)
+	if got := credentialLabel("token-file.json", "plus"); got != "Plus" {
+		t.Errorf("redacted plus filename = %q, want Plus", got)
+	}
+	if got := credentialLabel("token-oauth.json", "free"); got != "Free" {
+		t.Errorf("redacted free filename = %q, want Free", got)
 	}
 }

@@ -104,20 +104,19 @@ const StatusHTML = `<!doctype html>
     <div id="combined-accounts" style="margin-top:0.75rem"></div>
   </section>
 
-  <section class="card details mgmt" id="probe-card">
-    <h2>Probe controls</h2>
-    <p class="muted">Reloading the page and the automatic refresh both read the cached snapshot; neither starts a probe. Running a probe needs the host management key, which stays in this page's memory only.</p>
-    <div class="toolbar" style="margin-top:0.6rem">
-      <label class="muted" for="management-key">Management key</label>
-      <input id="management-key" type="password" autocomplete="off" spellcheck="false" placeholder="host management key">
-      <button id="probe-now" type="button">Probe now</button>
-      <button id="reload-data" class="secondary" type="button">Refresh display</button>
-      <button id="forget-key" class="secondary" type="button">Forget key</button>
-    </div>
-  </section>
-
   <details class="card details">
     <summary>Details</summary>
+    <section class="mgmt" id="probe-card">
+      <h2>Probe controls</h2>
+      <p class="muted">Reloading the page and the automatic refresh both read the cached snapshot; neither starts a probe. Running a probe needs the host management key, which stays in this page's memory only.</p>
+      <div class="toolbar" style="margin-top:0.6rem">
+        <label class="muted" for="management-key">Management key</label>
+        <input id="management-key" type="password" autocomplete="off" spellcheck="false" placeholder="host management key">
+        <button id="probe-now" type="button">Probe now</button>
+        <button id="reload-data" class="secondary" type="button">Refresh display</button>
+        <button id="forget-key" class="secondary" type="button">Forget key</button>
+      </div>
+    </section>
     <section>
       <h2>Plugin state</h2>
       <div class="grid" id="metrics"></div>
@@ -411,8 +410,13 @@ const StatusHTML = `<!doctype html>
     var planBox = document.getElementById('plan-chips');
     planBox.textContent = '';
     if (!embed) {
-      ['team', 'plus'].forEach(function (plan) {
-        var button = el('button', 'secondary', plan === 'team' ? 'Team' : 'Plus');
+      var plans = { team: 'Team', plus: 'Plus', free: 'Free', pro: 'Pro' };
+      (data.combined_accounts || []).forEach(function (account) {
+        var plan = (account.plan_type || '').toLowerCase();
+        if (plan && !plans[plan]) { plans[plan] = plan.charAt(0).toUpperCase() + plan.slice(1); }
+      });
+      Object.keys(plans).forEach(function (plan) {
+        var button = el('button', 'secondary', 'Pin ' + plans[plan]);
         button.type = 'button';
         button.addEventListener('click', function () {
           var pins = currentPins(data);
@@ -422,7 +426,7 @@ const StatusHTML = `<!doctype html>
           } else {
             pins.push({ kind: 'plan', id: plan });
           }
-          savePins(pins, has ? 'Removed ' + plan + ' plan pin.' : 'Pinned ' + plan + ' plan.');
+          savePins(pins, has ? 'Removed ' + plans[plan] + ' plan pin.' : 'Pinned ' + plans[plan] + ' plan.');
         });
         planBox.appendChild(button);
       });
@@ -453,7 +457,7 @@ const StatusHTML = `<!doctype html>
     replace(document.getElementById('combined-accounts'), [
       combinedRows.length
         ? table(['Live order', 'Account', 'Role', 'Fill-first', 'Host state', 'Weekly', 'Five-hour', 'Pins'], combinedRows)
-        : el('div', 'empty', 'No Codex accounts yet.')
+        : el('div', 'empty', 'No Codex accounts on this host. Quota from other providers stays in Details.')
     ]);
 
     var readings = data.readings || 0;

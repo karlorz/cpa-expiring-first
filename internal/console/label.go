@@ -10,29 +10,42 @@ import (
 // labels used on the status page. It never returns emails, tokens, SDP, or call IDs.
 func credentialLabel(authID, planType string) string {
 	stem := credentialStem(authID)
-	if strings.Contains(stem, "@") || strings.Contains(stem, "token") || strings.Contains(stem, "sdp") {
-		return "Account"
+	redacted := strings.Contains(stem, "@") || strings.Contains(stem, "token") || strings.Contains(stem, "sdp")
+	if !redacted {
+		switch {
+		case strings.Contains(stem, "karl"):
+			return "Karl Plus"
+		case strings.Contains(stem, "alice"):
+			return "Alice Plus"
+		case planMatches(stem, planType, "team"):
+			return "Team"
+		}
 	}
-	switch {
-	case strings.Contains(stem, "karl"):
-		return "Karl Plus"
-	case strings.Contains(stem, "alice"):
-		return "Alice Plus"
-	case planMatches(stem, planType, "team"):
-		return "Team"
+	if plan := planTypeLabel(planType); plan != "" {
+		if redacted {
+			return plan
+		}
+		return withPlanSuffix(titleStem(stem), plan)
 	}
-	switch strings.ToLower(strings.TrimSpace(planType)) {
-	case "plus":
-		return withPlanSuffix(titleStem(stem), "Plus")
-	case "pro":
-		return withPlanSuffix(titleStem(stem), "Pro")
-	case "team":
-		return "Team"
-	}
-	if stem == "" {
+	if redacted || stem == "" {
 		return "Account"
 	}
 	return titleStem(stem)
+}
+
+func planTypeLabel(planType string) string {
+	switch strings.ToLower(strings.TrimSpace(planType)) {
+	case "plus":
+		return "Plus"
+	case "pro":
+		return "Pro"
+	case "team":
+		return "Team"
+	case "free":
+		return "Free"
+	default:
+		return ""
+	}
 }
 
 func planMatches(stem, planType, planID string) bool {

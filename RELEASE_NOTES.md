@@ -1,3 +1,8 @@
+## v0.3.20
+
+- Combined-row labels use host plan_type when the credential filename is redacted (Free / Plus / Team / Pro instead of Account).
+- Fold Probe controls into Details. Plan chips include Free (and other observed plan types).
+
 ## v0.3.19
 
 - Compact Accounts console: Live order, selected, first fill-first, and weekly/five-hour bars on one Codex list. Fold probe, sticky pins, audit, and per-model reprints. Add `?embed=1` and `/embed`.
