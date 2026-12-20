@@ -127,9 +127,11 @@ const StatusHTML = `<!doctype html>
 
   <section class="card">
     <h2>Accounts</h2>
-    <p class="muted">Rows default to <strong>text fill-first</strong> order (#1 first). <strong>Live order</strong> is the configured voice allowlist, not the row order. <strong>Next Live</strong> is the first eligible Live account, which can skip an unavailable Live order #1. Text priority 0 is an explicit exhausted rank, not a missing value. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
+    <p class="muted"><strong>Text fill-first #</strong> is Codex text routing (priority 100 is #1). <strong>Live order</strong> is the voice allowlist. They cooperate: text ranking picks Codex text accounts; Live order only decides voice. Rows default to text fill-first; opt in to Live order with the sort control. Empty weekly/five-hour cells mean the snapshot has no probe yet — browser refresh does not probe. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
+    <p class="muted" id="probe-status"></p>
     <div class="grid" id="header-chips"></div>
-    <div class="toolbar mgmt" id="plan-chips" style="margin-top:0.75rem"></div>
+    <div class="toolbar" id="sort-bar" style="margin-top:0.75rem"></div>
+    <div class="toolbar mgmt" id="plan-chips" style="margin-top:0.5rem"></div>
     <div class="toolbar mgmt" id="pin-key-bar" style="margin-top:0.5rem">
       <label class="muted" for="management-key">Management key</label>
       <input id="management-key" type="password" autocomplete="off" spellcheck="false" placeholder="needed to pin or probe">
@@ -233,6 +235,7 @@ const StatusHTML = `<!doctype html>
   var lastError = '';
   var embed = document.body.classList.contains('embed') || /(?:^|[?&])embed=1(?:&|$)/.test(location.search);
   if (embed) { document.body.classList.add('embed'); }
+  var sortMode = 'text';
 
   function readBootstrap() {
     try {
@@ -300,11 +303,7 @@ const StatusHTML = `<!doctype html>
     var meta = el('div', 'account-card-meta');
     meta.appendChild(el('div', 'muted', 'Live order ' + (account.order ? '#' + account.order : '—')));
     var ff = el('div', 'muted');
-    if (account.fill_first_assigned) {
-      ff.textContent = 'Text fill-first ' + (account.fill_first_order ? '#' + account.fill_first_order + ' · ' : '') + 'prio ' + String(account.fill_first);
-    } else {
-      ff.textContent = 'Text fill-first —';
-    }
+    ff.textContent = textFillFirstLabel(account);
     meta.appendChild(ff);
     card.appendChild(meta);
     card.appendChild(rolePills(account));
@@ -332,6 +331,35 @@ const StatusHTML = `<!doctype html>
     return cell;
   }
 
+  function textFillFirstLabel(account) {
+    if (account.fill_first_assigned) {
+      return (account.fill_first_order ? '#' + account.fill_first_order + ' · ' : '') + 'prio ' + String(account.fill_first);
+    }
+    return 'Waiting for probe';
+  }
+
+  function textSortKey(account) {
+    if (account.fill_first_assigned && account.fill_first_order > 0) { return account.fill_first_order; }
+    if (account.fill_first_assigned) { return 1000 - (account.fill_first || 0); }
+    if (account.order > 0) { return 2000 + account.order; }
+    return 3000;
+  }
+
+  function sortedAccounts(accounts) {
+    var rows = (accounts || []).slice();
+    rows.sort(function (a, b) {
+      if (sortMode === 'live') {
+        var ao = a.order > 0 ? a.order : 9999;
+        var bo = b.order > 0 ? b.order : 9999;
+        if (ao !== bo) { return ao - bo; }
+      }
+      var at = textSortKey(a), bt = textSortKey(b);
+      if (at !== bt) { return at - bt; }
+      return (a.order || 0) - (b.order || 0);
+    });
+    return rows;
+  }
+
   function remainingBar(percent) {
     var wrap = el('div', 'bar');
     var fill = el('span');
@@ -345,7 +373,7 @@ const StatusHTML = `<!doctype html>
   function usageCell(window, fallback, withReset) {
     if (!window || (window.remaining_percent == null && window.used_percent == null)) {
       var empty = el('div', 'muted');
-      empty.textContent = fallback || '—';
+      empty.textContent = fallback || 'Waiting for probe';
       return empty;
     }
     var left = window.remaining_percent;
@@ -536,6 +564,27 @@ const StatusHTML = `<!doctype html>
 
     var generated = data.generated_at ? new Date(data.generated_at).toLocaleString() : '';
     document.getElementById('generated').textContent = generated ? 'Updated ' + generated : '';
+    var probeStatus = document.getElementById('probe-status');
+    if (probeStatus) {
+      if (data.last_probe_at) {
+        probeStatus.textContent = 'Quota from last probe ' + new Date(data.last_probe_at).toLocaleString() + '. Browser refresh reloads this snapshot only. Probe now runs a cycle (' + (data.probe_interval || '5m') + ').';
+      } else {
+        probeStatus.textContent = 'Waiting for the first probe (' + (data.probe_interval || '5m') + '). Browser refresh does not probe.';
+      }
+    }
+    var sortBar = document.getElementById('sort-bar');
+    if (sortBar) {
+      sortBar.textContent = '';
+      [['text', 'Sort: text fill-first'], ['live', 'Sort: Live order']].forEach(function (item) {
+        var button = el('button', item[0] === sortMode ? '' : 'secondary', item[1]);
+        button.type = 'button';
+        button.addEventListener('click', function () {
+          sortMode = item[0];
+          render(lastData);
+        });
+        sortBar.appendChild(button);
+      });
+    }
 
     var live = data.live || {};
     replace(document.getElementById('header-chips'), [
@@ -571,7 +620,8 @@ const StatusHTML = `<!doctype html>
       });
     }
 
-    var combinedRows = (data.combined_accounts || []).map(function (account) {
+    var accounts = sortedAccounts(data.combined_accounts || []);
+    var combinedRows = accounts.map(function (account) {
       var role = rolePills(account);
       var state = el('div');
       var okState = account.host_state === 'eligible' || account.host_state === 'live next' || account.host_state === 'fill-first';
@@ -583,25 +633,25 @@ const StatusHTML = `<!doctype html>
         if (account.fill_first_order) { ff.appendChild(el('div', null, '#' + account.fill_first_order)); }
         ff.appendChild(el('div', 'muted', 'prio ' + String(account.fill_first)));
       } else {
-        ff.appendChild(el('span', 'muted', '—'));
+        ff.appendChild(el('span', 'muted', 'Waiting for probe'));
       }
       return [
-        liveCell,
         ff,
+        liveCell,
         accountNameCell(account),
         role,
         state,
-        usageCell(account.weekly_window, '—', true, 'Text weekly'),
-        usageCell(account.five_hour_window, '—', true, 'Text 5-hour'),
+        usageCell(account.weekly_window, 'Waiting for probe', true, 'Text weekly'),
+        usageCell(account.five_hour_window, 'Waiting for probe', true, 'Text 5-hour'),
         pinControls(account, data)
       ];
     });
     var cards = el('div', 'account-cards');
-    (data.combined_accounts || []).forEach(function (account) {
+    accounts.forEach(function (account) {
       cards.appendChild(accountCard(account, data));
     });
     replace(document.getElementById('combined-accounts'), combinedRows.length
-      ? [table(['Live order', 'Text fill-first #', 'Account', 'Role', 'Host state', 'Weekly', 'Five-hour', 'Pins'], combinedRows), cards]
+      ? [table(['Text fill-first #', 'Live order', 'Account', 'Role', 'Host state', 'Weekly', 'Five-hour', 'Pins'], combinedRows), cards]
       : [el('div', 'empty', 'No Codex accounts on this host. Quota from other providers stays in Details.')]);
 
     var readings = data.readings || 0;

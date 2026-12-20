@@ -1,3 +1,7 @@
+## v0.3.32
+
+- Text fill-first is the first column. Default sort is text fill-first; opt in to Live order. Empty quota cells say Waiting for probe. Browser refresh does not probe.
+
 ## v0.3.31
 
 - Combined Accounts lists rows in text fill-first order by default. Live order stays the configured voice allowlist in its own column.
