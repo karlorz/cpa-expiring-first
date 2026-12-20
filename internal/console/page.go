@@ -103,7 +103,7 @@ const StatusHTML = `<!doctype html>
 
   <section class="card">
     <h2>Accounts</h2>
-    <p class="muted">One Codex list. Live next pick follows live_auth_ids. Fill-first pins set CPA integers (larger = higher) and do not reorder Live. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
+    <p class="muted">Two queues on one list. <strong>Live #</strong> is the voice allowlist. <strong>Fill-first #</strong> is Codex text routing (weekly-soonest; #1 is 100). They can differ: a Live account with an exhausted five-hour window is 0, while another Codex account can be fill-first #1. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
     <div class="grid" id="header-chips"></div>
     <div class="toolbar mgmt" id="plan-chips" style="margin-top:0.75rem"></div>
     <div id="combined-accounts" style="margin-top:0.75rem"></div>
@@ -459,17 +459,26 @@ const StatusHTML = `<!doctype html>
       if (account.in_use) { role.appendChild(el('span', 'pill ok', 'in use')); }
       else if (account.selected) { role.appendChild(el('span', 'pill info', 'selected')); }
       if (account.next_live) { role.appendChild(el('span', 'pill info', 'next Live')); }
-      if (account.first_priority) { role.appendChild(el('span', 'pill ok', 'first priority')); }
+      if (account.first_priority) { role.appendChild(el('span', 'pill ok', 'fill-first #1')); }
       if (account.pinned) { role.appendChild(el('span', 'pill info', 'Pinned')); }
+      if (!account.order) { role.appendChild(el('span', 'muted', 'not Live')); }
       if (!role.childNodes.length) { role.appendChild(el('span', 'muted', '—')); }
       var state = el('div');
       state.appendChild(el('span', account.host_state === 'eligible' || account.host_state === 'live next' || account.host_state === 'fill-first' ? 'pill ok' : 'pill warn', account.host_state || '—'));
       if (account.warning) { state.appendChild(el('div', 'muted', account.warning)); }
+      var liveCell = account.order ? '#' + account.order : '—';
+      var ff = el('div');
+      if (account.fill_first_order) {
+        ff.appendChild(el('div', null, '#' + account.fill_first_order));
+        ff.appendChild(el('div', 'muted', String(account.fill_first)));
+      } else {
+        ff.appendChild(el('span', 'muted', account.fill_first ? String(account.fill_first) : '—'));
+      }
       return [
-        account.order ? '#' + account.order : '—',
+        liveCell,
+        ff,
         accountNameCell(account),
         role,
-        account.fill_first,
         state,
         usageCell(account.weekly_window, '—', true),
         usageCell(account.five_hour_window, '—', true),
@@ -478,7 +487,7 @@ const StatusHTML = `<!doctype html>
     });
     replace(document.getElementById('combined-accounts'), [
       combinedRows.length
-        ? table(['Live order', 'Account', 'Role', 'Fill-first', 'Host state', 'Weekly', 'Five-hour', 'Pins'], combinedRows)
+        ? table(['Live #', 'Fill-first #', 'Account', 'Role', 'Host state', 'Weekly', 'Five-hour', 'Pins'], combinedRows)
         : el('div', 'empty', 'No Codex accounts on this host. Quota from other providers stays in Details.')
     ]);
 

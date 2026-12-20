@@ -1,3 +1,7 @@
+## v0.3.23
+
+- Combined table shows Live # and Fill-first # side by side. Extra Codex accounts not on the Live allowlist are marked not Live.
+
 ## v0.3.22
 
 - Exclude FreeTier / WorkBuddy from Expiring First Picks, probes, fill-first integer writes, and schedule/preview rows. Host + FreeTier 2API keep that queue.

@@ -217,6 +217,8 @@ func TestPageIsResponsive(t *testing.T) {
 		"word-break: break-word",
 		"text-overflow: ellipsis",
 		"function accountNameCell",
+		"Fill-first #",
+		"fill_first_order",
 	} {
 		if !strings.Contains(StatusHTML, want) {
 			t.Errorf("page is missing responsive rule %q", want)
@@ -912,8 +914,8 @@ func TestFillFirstPinsShowOnCombinedRowAndLeaveLiveOrder(t *testing.T) {
 	for _, account := range view.CombinedAccounts {
 		byID[account.AuthID] = account
 	}
-	if !byID["alice.json"].Pinned || byID["alice.json"].FillFirst != 100 || !byID["alice.json"].FirstPriority {
-		t.Fatalf("alice = %+v, want pinned first priority 100", byID["alice.json"])
+	if !byID["alice.json"].Pinned || byID["alice.json"].FillFirst != 100 || byID["alice.json"].FillFirstOrder != 1 || !byID["alice.json"].FirstPriority {
+		t.Fatalf("alice = %+v, want pinned fill-first #1 (100)", byID["alice.json"])
 	}
 	if byID["team.json"].Pinned || byID["team.json"].FillFirst != 99 {
 		t.Fatalf("team = %+v, want auto 99 below the pin", byID["team.json"])

@@ -281,6 +281,7 @@ type CombinedAccountView struct {
 	Provider       string           `json:"provider"`
 	Role           string           `json:"role"`
 	FillFirst      int              `json:"fill_first"`
+	FillFirstOrder int              `json:"fill_first_order"`
 	FirstPriority  bool             `json:"first_priority"`
 	Pinned         bool             `json:"pinned"`
 	HostState      string           `json:"host_state"`
@@ -740,6 +741,9 @@ func (h *Handler) combinedAccounts(byProvider map[string][]pluginapi.SchedulerAu
 			continue
 		}
 		view := combinedRow(row.AuthID, "codex", planByID[row.AuthID], row, quota[row.AuthID], model, now)
+		if view.HostState == "" {
+			view.HostState = "not Live"
+		}
 		view.Role = combinedRole(view)
 		out = append(out, view)
 	}
@@ -767,6 +771,7 @@ func combinedRow(authID, provider, planType string, rank router.CandidateRank, a
 		AuthID:         authID,
 		Provider:       provider,
 		FillFirst:      fillFirst,
+		FillFirstOrder: fillFirstRank(fillFirst),
 		Pinned:         rank.Pinned,
 		PlanType:       strings.ToLower(strings.TrimSpace(planType)),
 		WeeklyWindow:   weeklyWindow,
@@ -821,6 +826,13 @@ func liveHostState(row live.PoolRow) string {
 		}
 		return "unknown"
 	}
+}
+
+func fillFirstRank(fillFirst int) int {
+	if fillFirst <= 0 {
+		return 0
+	}
+	return router.FillFirstPriorityBase - fillFirst + 1
 }
 
 func combinedRole(row CombinedAccountView) string {
