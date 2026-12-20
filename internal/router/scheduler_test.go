@@ -144,6 +144,22 @@ func TestSingleProviderOnMixedPathIsHandled(t *testing.T) {
 	mustPick(t, s, req, t0.Add(time.Hour), "backup")
 }
 
+func TestFreetierPicksAreUnhandled(t *testing.T) {
+	s := NewScheduler(DefaultConfig(), nil)
+	wb := pluginapi.SchedulerAuthCandidate{ID: "wb", Provider: "freetier", Priority: 100}
+	req := pluginapi.SchedulerPickRequest{Provider: "freetier", Providers: []string{"freetier"}, Model: "deepseek-v4.1-flash", Candidates: []pluginapi.SchedulerAuthCandidate{wb}}
+	if resp, _ := s.Pick(req, t0); resp.Handled {
+		t.Fatalf("Pick() handled = %+v, want unhandled so FreeTier 2API / host keep the queue", resp)
+	}
+	wb.Provider = "workbuddyglobal"
+	req.Provider = "workbuddyglobal"
+	req.Providers = []string{"workbuddyglobal"}
+	req.Candidates = []pluginapi.SchedulerAuthCandidate{wb}
+	if resp, _ := s.Pick(req, t0); resp.Handled {
+		t.Fatalf("WorkBuddy Pick() handled = %+v, want unhandled", resp)
+	}
+}
+
 func TestCodexWebsocketPoolsAreUnhandled(t *testing.T) {
 	s := NewScheduler(DefaultConfig(), nil)
 	ws := pluginapi.SchedulerAuthCandidate{ID: "ws", Provider: "codex", Attributes: map[string]string{"websockets": "true"}}

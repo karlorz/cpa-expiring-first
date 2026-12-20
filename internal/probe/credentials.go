@@ -183,7 +183,7 @@ func supportedProvider(provider string) bool {
 	case "antigravity", "codex", "claude", "xai":
 		return true
 	default:
-		return freetier.IsProvider(provider)
+		return false
 	}
 }
 

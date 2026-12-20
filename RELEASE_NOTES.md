@@ -1,3 +1,7 @@
+## v0.3.22
+
+- Exclude FreeTier / WorkBuddy from Expiring First Picks, probes, fill-first integer writes, and schedule/preview rows. Host + FreeTier 2API keep that queue.
+
 ## v0.3.21
 
 - Combined Account column shows the credential filename with flex ellipsis (full name on hover) and the plan label underneath, matching Quota Management.

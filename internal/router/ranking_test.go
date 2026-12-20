@@ -182,59 +182,15 @@ func TestRankCandidatesMatchesPickAndExplainsExclusions(t *testing.T) {
 	}
 }
 
-func TestPreferUsedRanksFreetierUnusedLast(t *testing.T) {
-	quota := Quota{
-		"unused-soon": reading(weekly(0, t0.Add(24*time.Hour))),
-		"used-later":  reading(weekly(67, t0.Add(72*time.Hour))),
-		"used-soon":   reading(weekly(6, t0.Add(48*time.Hour))),
+func TestRankCandidatesDelegatesFreetierToHost(t *testing.T) {
+	quota := Quota{"wb": reading(weekly(27, t0.Add(24*time.Hour)))}
+	rows := RankCandidates([]pluginapi.SchedulerAuthCandidate{{ID: "wb", Priority: 100}}, quota, "workbuddyglobal", "deepseek-v4.1-flash", t0, DefaultConfig())
+	if len(rows) != 1 || rows[0].Reason != "Provider delegated to host" || rows[0].Order != 0 {
+		t.Fatalf("rows=%+v, want delegated WorkBuddy", rows)
 	}
-	candidates := []pluginapi.SchedulerAuthCandidate{
-		{ID: "unused-soon", Priority: 50},
-		{ID: "used-later", Priority: 50},
-		{ID: "used-soon", Priority: 50},
+	if writes := AssignPriorityWrites(rows); len(writes) != 0 {
+		t.Fatalf("writes=%+v, want none", writes)
 	}
-	cfg := DefaultConfig()
-	rows := RankCandidates(candidates, quota, "workbuddyglobal", "deepseek-v4.1-flash", t0, cfg)
-	if rows[0].AuthID != "used-soon" || rows[1].AuthID != "used-later" || rows[2].AuthID != "unused-soon" {
-		t.Fatalf("prefer_used order=%+v", rows)
-	}
-	if !rows[2].Unused || rows[0].Unused {
-		t.Fatalf("unused flags=%+v", rows)
-	}
-	writes := AssignPriorityWrites(rows)
-	got := map[string]int{}
-	for _, write := range writes {
-		got[write.AuthID] = write.To
-	}
-	if got["used-soon"] != 100 || got["used-later"] != 99 || got["unused-soon"] != 98 {
-		t.Fatalf("priority writes=%+v", writes)
-	}
-
-	off, err := ParseConfig([]byte("prefer_used: false\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	byExpiry := RankCandidates(candidates, quota, "workbuddyglobal", "deepseek-v4.1-flash", t0, off)
-	if byExpiry[0].AuthID != "unused-soon" {
-		t.Fatalf("prefer_used false order=%+v, want unused-soon first", byExpiry)
-	}
-}
-
-func TestPickPrefersUsedFreetierAccounts(t *testing.T) {
-	s := quotaScheduler(t, Quota{
-		"unused-soon": reading(weekly(0, t0.Add(24*time.Hour))),
-		"used-later":  reading(weekly(67, t0.Add(72*time.Hour))),
-	})
-	req := pluginapi.SchedulerPickRequest{
-		Provider:  "workbuddyglobal",
-		Providers: []string{"workbuddyglobal"},
-		Model:     "deepseek-v4.1-flash",
-		Candidates: []pluginapi.SchedulerAuthCandidate{
-			{ID: "unused-soon", Provider: "workbuddyglobal"},
-			{ID: "used-later", Provider: "workbuddyglobal"},
-		},
-	}
-	mustPick(t, s, req, t0, "used-later")
 }
 
 func TestPreferUsedDoesNotChangeAntigravityOrder(t *testing.T) {

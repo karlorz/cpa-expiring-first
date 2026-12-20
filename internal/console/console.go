@@ -486,14 +486,14 @@ func (h *Handler) previewRoutes(byProvider map[string][]pluginapi.SchedulerAuthC
 	routes := make(map[string]*PreviewView)
 	for _, preview := range h.sources.Config().PreviewModels() {
 		provider, model := previewProvider(preview.Provider), strings.TrimSpace(preview.Model)
-		if provider == "" || model == "" {
+		if provider == "" || model == "" || router.ExcludeFromScheduler(provider) {
 			continue
 		}
 		routes[previewKey(provider, model)] = &PreviewView{Provider: provider, Model: model}
 	}
 	for _, pin := range h.sources.Pins() {
 		provider, model := previewProvider(pin.Provider), strings.TrimSpace(pin.Model)
-		if provider == "" || model == "" {
+		if provider == "" || model == "" || router.ExcludeFromScheduler(provider) {
 			continue
 		}
 		key := previewKey(provider, model)
@@ -510,7 +510,7 @@ func (h *Handler) previewRoutes(byProvider map[string][]pluginapi.SchedulerAuthC
 	quota := h.sources.Quota()
 	for provider, candidates := range byProvider {
 		provider = previewProvider(provider)
-		if provider == "" {
+		if provider == "" || router.ExcludeFromScheduler(provider) {
 			continue
 		}
 		if _, ok := covered[provider]; ok {

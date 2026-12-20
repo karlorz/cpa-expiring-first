@@ -702,7 +702,7 @@ func pluginRegistration() registration {
 
 func configFields() []pluginapi.ConfigField {
 	return []pluginapi.ConfigField{
-		{Name: "providers", Type: pluginapi.ConfigFieldTypeArray, Description: "Provider keys to route, for example claude and codex. Default empty: every provider."},
+		{Name: "providers", Type: pluginapi.ConfigFieldTypeArray, Description: "Provider keys to route, for example claude and codex. Default empty: every provider except freetier / WorkBuddy (FreeTier 2API owns that queue)."},
 		{Name: "quota_file", Type: pluginapi.ConfigFieldTypeString, Description: "Optional quota file overlay (schema expiring-first.quota.v1). Default empty: in-process probes."},
 		{Name: "max_age", Type: pluginapi.ConfigFieldTypeString, Description: "How old an account quota reading may be before it is ignored. Default 30m."},
 		{Name: "reserve_percent", Type: pluginapi.ConfigFieldTypeNumber, Description: "Quota share left untouched: a window counts as exhausted at 100 minus this. Default 0."},

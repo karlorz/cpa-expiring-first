@@ -14,8 +14,8 @@ func TestParseAuthMaterialWorkBuddyNested(t *testing.T) {
 }
 
 func TestNormalizeProviderWorkBuddy(t *testing.T) {
-	if got := normalizeProvider("workbuddyglobal"); got != "workbuddyglobal" || !supportedProvider(got) {
-		t.Fatalf("normalizeProvider = %q", got)
+	if got := normalizeProvider("workbuddyglobal"); got != "workbuddyglobal" || supportedProvider(got) {
+		t.Fatalf("normalizeProvider = %q supported=%v, want skipped", got, supportedProvider(got))
 	}
 	if normalizeProvider("gemini") != "" {
 		t.Fatal("unknown provider must stay empty")

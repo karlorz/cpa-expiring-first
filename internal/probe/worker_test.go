@@ -330,7 +330,7 @@ func TestRefreshFailureRetainsEvidenceInPublishedMemory(t *testing.T) {
 	}
 }
 
-func TestRefreshMapsFreetierWorkBuddyCredits(t *testing.T) {
+func TestRefreshSkipsFreetierWorkBuddy(t *testing.T) {
 	fake := &fakeHost{
 		files: []host.AuthFile{{ID: "workbuddyglobal-a.json", AuthIndex: "idx-wb", Provider: "workbuddyglobal"}},
 		auth: map[string]json.RawMessage{
@@ -345,14 +345,10 @@ func TestRefreshMapsFreetierWorkBuddyCredits(t *testing.T) {
 	}
 	memory := router.NewMemoryQuota()
 	snapshot := NewWorker(memory).Refresh(context.Background(), fake)
-	if len(snapshot.Accounts) != 1 || snapshot.Accounts[0].Error != "" {
-		t.Fatalf("accounts = %+v", snapshot.Accounts)
+	if len(snapshot.Accounts) != 0 {
+		t.Fatalf("FreeTier WorkBuddy must not be probed = %+v", snapshot.Accounts)
 	}
-	account, okAccount := memory.Load()["workbuddyglobal-a.json"]
-	if !okAccount || len(account.Windows) != 1 {
-		t.Fatalf("quota = %+v", memory.Load())
-	}
-	if account.Windows[0].UsedPercent < 32 || account.Windows[0].UsedPercent > 34 {
-		t.Fatalf("used = %v, want ~32.86", account.Windows[0].UsedPercent)
+	if _, okAccount := memory.Load()["workbuddyglobal-a.json"]; okAccount {
+		t.Fatal("WorkBuddy quota must not be published")
 	}
 }

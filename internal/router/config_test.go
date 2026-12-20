@@ -78,6 +78,12 @@ func TestParseConfigDefaults(t *testing.T) {
 	if !cfg.Applies("anything") {
 		t.Error("empty providers must apply to every provider")
 	}
+	if cfg.Applies("freetier") || cfg.Applies("workbuddyglobal") {
+		t.Fatal("FreeTier providers must stay unhandled by default")
+	}
+	if !cfg.Applies("codex") {
+		t.Fatal("codex must still apply")
+	}
 }
 
 func TestParseConfigRejectsInvalidValues(t *testing.T) {

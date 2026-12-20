@@ -289,6 +289,9 @@ func (w *Worker) applyPriorityWrites(ctx context.Context, client *host.Client, s
 		})
 	}
 	for provider, candidates := range byProvider {
+		if router.ExcludeFromScheduler(provider) {
+			continue
+		}
 		model := "model"
 		if provider == "antigravity" {
 			model = "gemini"

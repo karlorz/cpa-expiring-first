@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/karlorz/cpa-expiring-first/internal/probe/freetier"
 	"gopkg.in/yaml.v3"
 )
 
@@ -232,8 +233,22 @@ func (c Config) WithFillFirstPins(pins []FillFirstPin) Config {
 	return c
 }
 
+// ExcludeFromScheduler reports FreeTier / WorkBuddy host providers this plugin must not Pick,
+// probe, or write fill-first integers for. FreeTier 2API owns that queue.
+func ExcludeFromScheduler(provider string) bool {
+	p := normalizeProvider(provider)
+	switch p {
+	case "freetier", "freetier2api":
+		return true
+	}
+	return freetier.IsProvider(p) || freetier.IsProvider(provider)
+}
+
 // Applies reports whether the plugin routes the given provider key.
 func (c Config) Applies(provider string) bool {
+	if ExcludeFromScheduler(provider) {
+		return false
+	}
 	if c.providers == nil {
 		return true
 	}
