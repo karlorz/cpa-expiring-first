@@ -183,15 +183,17 @@ func TestStatusPageNamesCredentialsAndEmbedsPayload(t *testing.T) {
 // the public snapshot route.
 func TestPageKeepsKeyInMemoryOnly(t *testing.T) {
 	for _, forbidden := range []string{
-		"localStorage.setItem", "localStorage.getItem", "localStorage.removeItem", "localStorage[",
-		"sessionStorage.setItem", "sessionStorage.getItem", "sessionStorage[",
+		"localStorage.setItem", "localStorage.removeItem", "sessionStorage.setItem", "sessionStorage.getItem", "sessionStorage[",
 		"document.cookie",
 	} {
 		if strings.Contains(StatusHTML, forbidden) {
 			t.Errorf("page persists the management key through %s", forbidden)
 		}
 	}
-	if !strings.Contains(StatusHTML, "var managementKey = ''") {
+	if !strings.Contains(StatusHTML, "localStorage.getItem('cli-proxy-auth')") || !strings.Contains(StatusHTML, "storedManagementKey") {
+		t.Fatal("page does not reuse the management center login")
+	}
+	if !strings.Contains(StatusHTML, "var managementKey = storedManagementKey()") {
 		t.Fatal("page does not keep the management key in a memory variable")
 	}
 	if !strings.Contains(StatusHTML, "DATA_URL") || !strings.Contains(StatusHTML, "REFRESH_URL") {
@@ -231,6 +233,8 @@ func TestPageIsResponsive(t *testing.T) {
 		"empty.textContent",
 		"needed to pin or probe",
 		"readManagementKey",
+		"Using the management center login",
+		"cli-proxy-auth",
 	} {
 		if !strings.Contains(StatusHTML, want) {
 			t.Errorf("page is missing responsive rule %q", want)

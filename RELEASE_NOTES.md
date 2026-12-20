@@ -1,3 +1,7 @@
+## v0.3.30
+
+- Pin and Probe reuse the same-origin CPAMC login (`cli-proxy-auth` in localStorage). No extra management-key field when already logged in.
+
 ## v0.3.29
 
 - Persist operator fill-first pins to JSON so they survive rearrange and restart. Default file is next to live_state_file, else expiring-first-fill-first-pins.json in the process working directory.

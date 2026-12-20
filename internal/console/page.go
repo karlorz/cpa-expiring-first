@@ -88,7 +88,7 @@ const StatusHTML = `<!doctype html>
   input[type="password"] { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.4rem 0.5rem;
     background: var(--surface); color: var(--text); min-width: 0; max-width: 100%; flex: 1 1 12rem; }
   .banner { border-radius: var(--radius); padding: 0.55rem 0.75rem; font-size: 0.85rem; border: 1px solid transparent; overflow-wrap: anywhere; }
-  .banner.hidden { display: none; }
+  .banner.hidden, .hidden { display: none; }
   .banner.error { background: var(--danger-bg); color: var(--danger); border-color: var(--danger); }
   .banner.warn { background: var(--warning-bg); color: var(--warning); border-color: var(--warning); }
   .banner.ok { background: var(--success-bg); color: var(--success); border-color: var(--success); }
@@ -130,10 +130,11 @@ const StatusHTML = `<!doctype html>
     <p class="muted">Two queues on one list. <strong>Live order</strong> is the configured voice allowlist preference. <strong>Next Live</strong> is the first eligible Live account, which can skip an unavailable Live order #1. <strong>Text fill-first #</strong> is Codex text routing (weekly-soonest; #1 is priority 100). Text priority 0 is an explicit exhausted rank, not a missing value. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
     <div class="grid" id="header-chips"></div>
     <div class="toolbar mgmt" id="plan-chips" style="margin-top:0.75rem"></div>
-    <div class="toolbar mgmt" style="margin-top:0.5rem">
+    <div class="toolbar mgmt" id="pin-key-bar" style="margin-top:0.5rem">
       <label class="muted" for="management-key">Management key</label>
       <input id="management-key" type="password" autocomplete="off" spellcheck="false" placeholder="needed to pin or probe">
     </div>
+    <p class="muted mgmt hidden" id="pin-key-note">Using the management center login for Pin and Probe.</p>
     <div id="combined-accounts" style="margin-top:0.75rem"></div>
   </section>
 
@@ -200,8 +201,32 @@ const StatusHTML = `<!doctype html>
   var PINS_URL = '/v0/management/plugins/expiring-first/fill-first-pins';
   var POLL_MS = 30000;
 
-  // The management key lives in this variable only: never in localStorage, the URL, or a log.
-  var managementKey = '';
+  // Same-origin CPAMC stores the key in localStorage. This page reads it and never writes it.
+  var SECURE_SALT = 'cli-proxy-api-webui::secure-storage';
+  function decodeStoredValue(raw) {
+    if (!raw) { return null; }
+    var value = raw;
+    try {
+      var legacy = raw.indexOf('enc::v1::') === 0;
+      var current = raw.indexOf('enc::v2::') === 0;
+      if (legacy || current) {
+        var encoded = atob(raw.slice(9));
+        var keySrc = legacy ? (SECURE_SALT + '|' + location.host + '|' + navigator.userAgent) : (SECURE_SALT + '|' + location.host);
+        var key = new TextEncoder().encode(keySrc);
+        var bytes = Uint8Array.from(encoded, function (ch, i) { return ch.charCodeAt(0) ^ key[i % key.length]; });
+        value = new TextDecoder().decode(bytes);
+      }
+      try { return JSON.parse(value); } catch (errParse) { return value; }
+    } catch (errDecode) { return null; }
+  }
+  function storedManagementKey() {
+    try {
+      var auth = decodeStoredValue(localStorage.getItem('cli-proxy-auth'));
+      var value = (auth && auth.state && auth.state.managementKey) || (auth && auth.managementKey) || decodeStoredValue(localStorage.getItem('managementKey'));
+      return typeof value === 'string' ? value.trim() : '';
+    } catch (errStored) { return ''; }
+  }
+  var managementKey = storedManagementKey();
   var lastData = null;
   var pollTimer = null;
   var inFlight = false;
@@ -404,7 +429,17 @@ const StatusHTML = `<!doctype html>
   function readManagementKey() {
     var field = document.getElementById('management-key');
     if (field && field.value) { managementKey = field.value; }
+    if (!managementKey) { managementKey = storedManagementKey(); }
     return managementKey;
+  }
+
+  function applyStoredManagementKey() {
+    if (!storedManagementKey()) { return; }
+    managementKey = storedManagementKey();
+    var bar = document.getElementById('pin-key-bar');
+    var note = document.getElementById('pin-key-note');
+    if (bar) { bar.classList.add('hidden'); }
+    if (note) { note.classList.remove('hidden'); }
   }
 
   function savePins(pins, note) {
@@ -775,6 +810,7 @@ const StatusHTML = `<!doctype html>
     setBanner('ok', 'Management key cleared from memory.');
   });
 
+  applyStoredManagementKey();
   render(readBootstrap());
 
   function schedulePoll() {
