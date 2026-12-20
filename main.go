@@ -723,6 +723,7 @@ func configFields() []pluginapi.ConfigField {
 		{Name: "live_state_file", Type: pluginapi.ConfigFieldTypeString, Description: "Absolute path of a JSON file that keeps last-used Live picks and remembered Live usage-limit deadlines across reloads. Default empty: memory only."},
 		{Name: "live_access_log", Type: pluginapi.ConfigFieldTypeString, Description: "Absolute gin access-log path. A POST /v1/realtime/calls 429 after the last Live pick is remembered for 1h when Codex did not give resets_at. Default empty: do not scan logs."},
 		{Name: "fail_closed", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Reject a Live request when no configured live_auth_ids credential is available. Default true. Does not apply to the default available-Codex pool."},
+		{Name: "fill_first_pins", Type: pluginapi.ConfigFieldTypeArray, Description: "Ordered fill-first pins as {kind: plan|auth, id} objects. Pinned credentials take priority 100, 99, … even when weekly-soonest would write 0. Unpinned accounts keep automatic weekly-soonest below the pinned set. Empty: today's weekly-soonest integers. Does not change live_auth_ids."},
 	}
 }
 
@@ -923,6 +924,13 @@ func (consoleSources) Config() router.Config { return scheduler.Configuration() 
 func (consoleSources) Live() live.Config { return liveSelector.Config() }
 
 func (consoleSources) LiveStats() live.Stats { return liveSelector.Stats() }
+
+func (consoleSources) SetFillFirstPins(pins []router.FillFirstPin) error {
+	cfg := scheduler.Configuration().WithFillFirstPins(pins)
+	scheduler.Configure(cfg)
+	probeWorker.Configure(cfg)
+	return nil
+}
 
 func (consoleSources) Refresh(ctx context.Context) error {
 	before := probeWorker.Snapshot().At

@@ -257,6 +257,11 @@ plugins:
       live_access_log: /CLIProxyAPI/logs/main.log
       # Reject a Live request when no live_auth_ids credential is available (default true).
       fail_closed: true
+      # Optional fill-first pins. Pinned credentials take 100, 99, …; unpinned keep
+      # weekly-soonest below. Empty: automatic weekly-soonest. Does not change live_auth_ids.
+      # fill_first_pins:
+      #   - { kind: plan, id: team }
+      #   - { kind: auth, id: alice.json }
 ```
 
 `priority` under the plugin orders scheduler plugins: CLIProxyAPI consults only the highest-priority one, so run one routing plugin at a time.

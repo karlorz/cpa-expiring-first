@@ -65,6 +65,7 @@ const StatusHTML = `<!doctype html>
   button { background: var(--primary); color: #ffffff; border: 1px solid transparent; border-radius: var(--radius);
     padding: 0.4rem 0.8rem; font-weight: 600; cursor: pointer; }
   button.secondary { background: var(--surface-subtle); color: var(--text); border-color: var(--border); }
+  button.small { padding: 0.2rem 0.45rem; font-size: 0.75rem; }
   button:disabled { opacity: 0.55; cursor: not-allowed; }
   input[type="password"] { border: 1px solid var(--border); border-radius: var(--radius); padding: 0.4rem 0.5rem;
     background: var(--surface); color: var(--text); min-width: 0; max-width: 100%; flex: 1 1 12rem; }
@@ -73,6 +74,10 @@ const StatusHTML = `<!doctype html>
   .banner.error { background: var(--danger-bg); color: var(--danger); border-color: var(--danger); }
   .banner.warn { background: var(--warning-bg); color: var(--warning); border-color: var(--warning); }
   .banner.ok { background: var(--success-bg); color: var(--success); border-color: var(--success); }
+  details.details > summary { cursor: pointer; font-weight: 600; margin-bottom: 0.6rem; }
+  .row-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+  body.embed .details, body.embed .mgmt { display: none !important; }
+  body.embed { padding: 0.75rem; }
   @media (max-width: 480px) {
     body { padding: 0.75rem; }
     h1 { font-size: 1.2rem; }
@@ -92,22 +97,14 @@ const StatusHTML = `<!doctype html>
   <div id="banner" class="banner hidden" role="status" aria-live="polite"></div>
 
   <section class="card">
-    <h2>Plugin state</h2>
-    <div class="grid" id="metrics"></div>
-    <div class="muted" id="serving-note" style="margin-top:0.6rem"></div>
+    <h2>Accounts</h2>
+    <p class="muted">One Codex list. Live next pick follows live_auth_ids. Fill-first pins set CPA integers (larger = higher) and do not reorder Live. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
+    <div class="grid" id="header-chips"></div>
+    <div class="toolbar mgmt" id="plan-chips" style="margin-top:0.75rem"></div>
+    <div id="combined-accounts" style="margin-top:0.75rem"></div>
   </section>
 
-  <section class="card">
-    <h2>Live Voice</h2>
-    <p class="muted">Live next pick follows live_auth_ids / live_oauth_ids among host-enabled credentials when that list is set. With no list, all available Codex OAuth credentials are used in host fill-first order (larger account priority first). If none are available, Live stays with the host scheduler. Disabled, cooling, and Live usage_limit_reached accounts are skipped. In use is the last Live pick from the last two minutes. Last used stays until a later Live pick; both survive a plugin reload when live_state_file is set. Host listing often omits Codex Live weekly 429s; StatusMessage resets_at is kept when present, and a later POST /v1/realtime/calls 429 in live_access_log is remembered for 1h when Codex omitted resets_at. A listing that still shows the account without usage_limit_reached drops unconfirmed remembers longer than 1h. Host fill-first is CPA account priority (larger = higher); write_priorities sets exhausted weekly text accounts to 0, so those rows can still be Live-eligible while fill-first skips them. Weekly and five-hour numbers elsewhere on this page are text quota; they are not Live minutes remaining.</p>
-    <div class="grid" id="live-metrics"></div>
-    <div id="live-order" style="margin-top:0.75rem"></div>
-    <h2 style="margin-top:1rem">Recent Live decisions</h2>
-    <p class="muted">Last 32 Live picks, rejects, and skips. This is the audit table from the old Live Voice plugin, kept here and across reloads. Credential IDs and skip reasons only.</p>
-    <div id="live-decisions" style="margin-top:0.5rem"></div>
-  </section>
-
-  <section class="card">
+  <section class="card details mgmt" id="probe-card">
     <h2>Probe controls</h2>
     <p class="muted">Reloading the page and the automatic refresh both read the cached snapshot; neither starts a probe. Running a probe needs the host management key, which stays in this page's memory only.</p>
     <div class="toolbar" style="margin-top:0.6rem">
@@ -119,35 +116,47 @@ const StatusHTML = `<!doctype html>
     </div>
   </section>
 
-  <section class="card">
-    <h2>Pins</h2>
-    <p class="muted">A pin exists only for a provider and model route this plugin actually routed traffic for.</p>
-    <div id="pins"></div>
-  </section>
-
-  <section class="card">
-    <h2>Schedule outcome</h2>
-    <p class="muted">Current account list ranked weekly-soonest for ordinary traffic, then written into credential priority integers (larger = higher) for CPA fill-first. #1 is the predicted next pick. Last selected is the latest actual pick. Antigravity columns are Gemini quota. Codex is probed and ordered here; websocket Codex requests stay with the host, which fill-firsts using these integers. Unused Codex weekly windows (0% used) rank first by default so a real request starts the OpenAI timer; a jittered safety request can start windows that still sit unused. FreeTier WorkBuddy credit usage is probed here too; with prefer_used (default) unused 0% accounts rank after accounts that already have usage. Codex Live/Realtime uses the Live Voice section, not this ranking. Display refresh reloads this list; quota numbers update on the probe interval or Probe now.</p>
-    <div id="account-order"></div>
-  </section>
-
-  <section class="card">
-    <h2>Other quota readings</h2>
-    <p class="muted">Providers without a schedule-outcome row. Antigravity Claude/GPT/OpenAI windows are omitted.</p>
-    <div id="quota"></div>
-  </section>
-
-  <section class="card">
-    <h2>Routing previews</h2>
-    <p class="muted">What the ranking would pick right now for the configured preview routes and for routes with observed traffic. Previews are cached quota estimates: the host's actual model choice and cooldown state can differ, and a preview is not a served request. These rows start no inference calls.</p>
-    <div id="previews"></div>
-  </section>
-
-  <section class="card">
-    <h2>Picks served by this plugin</h2>
-    <p class="muted">Weekly-soonest scheduler decisions handled by this plugin. Live Voice picks are counted in the Live Voice section. Successful upstream responses can be verified in the host request logs.</p>
-    <div id="pick-counts"></div>
-  </section>
+  <details class="card details">
+    <summary>Details</summary>
+    <section>
+      <h2>Plugin state</h2>
+      <div class="grid" id="metrics"></div>
+      <div class="muted" id="serving-note" style="margin-top:0.6rem"></div>
+    </section>
+    <section style="margin-top:1rem">
+      <h2>Live Voice</h2>
+      <p class="muted">Live next pick follows live_auth_ids / live_oauth_ids among host-enabled credentials when that list is set. With no list, all available Codex OAuth credentials are used in host fill-first order (larger account priority first). If none are available, Live stays with the host scheduler. Disabled, cooling, and Live usage_limit_reached accounts are skipped. In use is the last Live pick from the last two minutes. Last used stays until a later Live pick; both survive a plugin reload when live_state_file is set. Host listing often omits Codex Live weekly 429s; StatusMessage resets_at is kept when present, and a later POST /v1/realtime/calls 429 in live_access_log is remembered for 1h when Codex omitted resets_at. A listing that still shows the account without usage_limit_reached drops unconfirmed remembers longer than 1h. Host fill-first is CPA account priority (larger = higher); write_priorities sets exhausted weekly text accounts to 0, so those rows can still be Live-eligible while fill-first skips them.</p>
+      <div class="grid" id="live-metrics"></div>
+      <h2 style="margin-top:1rem">Recent Live decisions</h2>
+      <p class="muted">Last 32 Live picks, rejects, and skips. Credential labels and skip reasons only.</p>
+      <div id="live-decisions" style="margin-top:0.5rem"></div>
+    </section>
+    <section style="margin-top:1rem">
+      <h2>Pins</h2>
+      <p class="muted">A pin exists only for a provider and model route this plugin actually routed traffic for.</p>
+      <div id="pins"></div>
+    </section>
+    <section style="margin-top:1rem">
+      <h2>Schedule outcome</h2>
+      <p class="muted">Antigravity / WorkBuddy keep their own lists when they have quota. Codex usage is the combined list above, not a reprint under every preview model such as gpt-6-luna vs gpt-6.1-sol.</p>
+      <div id="account-order"></div>
+    </section>
+    <section style="margin-top:1rem">
+      <h2>Other quota readings</h2>
+      <p class="muted">Providers without a schedule-outcome row. Antigravity Claude/GPT/OpenAI windows are omitted.</p>
+      <div id="quota"></div>
+    </section>
+    <section style="margin-top:1rem">
+      <h2>Routing previews</h2>
+      <p class="muted">What the ranking would pick right now for the configured preview routes and for routes with observed traffic. Previews are cached quota estimates: the host's actual model choice and cooldown state can differ, and a preview is not a served request. These rows start no inference calls.</p>
+      <div id="previews"></div>
+    </section>
+    <section style="margin-top:1rem">
+      <h2>Picks served by this plugin</h2>
+      <p class="muted">Weekly-soonest scheduler decisions handled by this plugin. Live Voice picks are counted in the Live Voice section. Successful upstream responses can be verified in the host request logs.</p>
+      <div id="pick-counts"></div>
+    </section>
+  </details>
 </div>
 <script id="bootstrap" type="application/json">__EXPIRING_FIRST_BOOTSTRAP_JSON__</script>
 <script>
@@ -155,6 +164,7 @@ const StatusHTML = `<!doctype html>
   'use strict';
   var DATA_URL = '/v0/resource/plugins/expiring-first/data';
   var REFRESH_URL = '/v0/management/plugins/expiring-first/refresh';
+  var PINS_URL = '/v0/management/plugins/expiring-first/fill-first-pins';
   var POLL_MS = 30000;
 
   // The management key lives in this variable only: never in localStorage, the URL, or a log.
@@ -163,6 +173,8 @@ const StatusHTML = `<!doctype html>
   var pollTimer = null;
   var inFlight = false;
   var lastError = '';
+  var embed = document.body.classList.contains('embed') || /(?:^|[?&])embed=1(?:&|$)/.test(location.search);
+  if (embed) { document.body.classList.add('embed'); }
 
   function readBootstrap() {
     try {
@@ -233,8 +245,17 @@ const StatusHTML = `<!doctype html>
   function liveSkipText(skips) {
     if (!skips || !skips.length) { return 'none'; }
     return skips.map(function (skip) {
-      return (skip.auth_id || 'account') + ': ' + (skip.reason || 'skipped');
+      return accountLabel(skip.auth_id) + ': ' + (skip.reason || 'skipped');
     }).join(' · ');
+  }
+
+  function accountLabel(authId) {
+    var data = lastData || {};
+    var rows = data.combined_accounts || [];
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].auth_id === authId) { return rows[i].label || authId; }
+    }
+    return authId || 'account';
   }
 
   function livePoolLabel(data, live) {
@@ -272,6 +293,105 @@ const StatusHTML = `<!doctype html>
     banner.textContent = message;
   }
 
+  function currentPins(data) {
+    return (data.fill_first_pins || []).map(function (pin) {
+      return { kind: pin.kind, id: pin.id };
+    });
+  }
+
+  function pinButton(label, kind, onClick) {
+    var button = el('button', kind === 'primary' ? 'small' : 'secondary small', label);
+    button.type = 'button';
+    button.addEventListener('click', onClick);
+    return button;
+  }
+
+  function savePins(pins, note) {
+    if (inFlight) { return; }
+    if (!managementKey) {
+      setBanner('error', 'Enter the host management key to save fill-first pins. The key stays in this page only.');
+      return;
+    }
+    inFlight = true;
+    fetch(PINS_URL, {
+      method: 'POST',
+      headers: { 'Accept': 'application/json', 'Authorization': 'Bearer ' + managementKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fill_first_pins: pins })
+    })
+      .then(function (response) {
+        if (response.status === 401 || response.status === 403) {
+          managementKey = '';
+          document.getElementById('management-key').value = '';
+          throw new Error('the management key was rejected; it has been cleared');
+        }
+        if (!response.ok) { throw new Error('pin save failed: HTTP ' + response.status); }
+        return response.json();
+      })
+      .then(function (data) {
+        setBanner('ok', note || 'Fill-first pins saved. Integers apply on the next probe.');
+        render(data);
+      })
+      .catch(function (error) {
+        setBanner('error', error && error.message ? error.message : 'pin save failed');
+      })
+      .then(function () { inFlight = false; });
+  }
+
+  function pinControls(account, data) {
+    if (embed) { return ''; }
+    var box = el('div', 'row-actions');
+    var pins = currentPins(data);
+    if (account.pinned) {
+      box.appendChild(pinButton('Unpin', 'secondary', function () {
+        savePins(unpinAccount(pins, account, data.combined_accounts || []), 'Unpinned ' + account.label + '.');
+      }));
+      box.appendChild(pinButton('Up', 'secondary', function () {
+        savePins(movePinned(pins, account, data.combined_accounts || [], -1), 'Reordered fill-first pins.');
+      }));
+      box.appendChild(pinButton('Down', 'secondary', function () {
+        savePins(movePinned(pins, account, data.combined_accounts || [], 1), 'Reordered fill-first pins.');
+      }));
+    } else {
+      box.appendChild(pinButton('Pin', 'primary', function () {
+        pins.push({ kind: 'auth', id: account.auth_id });
+        savePins(pins, 'Pinned ' + account.label + '.');
+      }));
+    }
+    return box;
+  }
+
+  function unpinAccount(pins, account, rows) {
+    var next = [];
+    pins.forEach(function (pin) {
+      if (pin.kind === 'auth' && pin.id === account.auth_id) { return; }
+      if (pin.kind === 'plan') {
+        var matches = (rows || []).filter(function (row) {
+          return row.plan_type === pin.id || (row.auth_id || '').toLowerCase().indexOf(pin.id) >= 0;
+        });
+        if (matches.length === 1 && matches[0].auth_id === account.auth_id) { return; }
+        if (matches.some(function (row) { return row.auth_id === account.auth_id; })) {
+          matches.forEach(function (row) {
+            if (row.auth_id !== account.auth_id) { next.push({ kind: 'auth', id: row.auth_id }); }
+          });
+          return;
+        }
+      }
+      next.push(pin);
+    });
+    return next;
+  }
+
+  function movePinned(pins, account, rows, delta) {
+    var ordered = (rows || []).filter(function (row) { return row.pinned; }).map(function (row) { return row.auth_id; });
+    var index = ordered.indexOf(account.auth_id);
+    var swap = index + delta;
+    if (index < 0 || swap < 0 || swap >= ordered.length) { return pins; }
+    var tmp = ordered[index];
+    ordered[index] = ordered[swap];
+    ordered[swap] = tmp;
+    return ordered.map(function (id) { return { kind: 'auth', id: id }; });
+  }
+
   function render(data) {
     data = data || {};
     lastData = data;
@@ -280,10 +400,65 @@ const StatusHTML = `<!doctype html>
     document.getElementById('generated').textContent = generated ? 'Updated ' + generated : '';
 
     var live = data.live || {};
+    replace(document.getElementById('header-chips'), [
+      metric('Selected', data.selected_label || 'none'),
+      metric('First priority', data.first_priority_label || 'none'),
+      metric('Next Live', data.next_live_label || (live.enabled ? 'none eligible' : '—')),
+      metric('Idle / In use', data.idle === false ? 'In use' : 'Idle'),
+      metric('Fail closed', data.fail_closed ? 'yes' : (live.source === 'allowlist' ? 'no' : '—'))
+    ]);
+
+    var planBox = document.getElementById('plan-chips');
+    planBox.textContent = '';
+    if (!embed) {
+      ['team', 'plus'].forEach(function (plan) {
+        var button = el('button', 'secondary', plan === 'team' ? 'Team' : 'Plus');
+        button.type = 'button';
+        button.addEventListener('click', function () {
+          var pins = currentPins(data);
+          var has = pins.some(function (pin) { return pin.kind === 'plan' && pin.id === plan; });
+          if (has) {
+            pins = pins.filter(function (pin) { return !(pin.kind === 'plan' && pin.id === plan); });
+          } else {
+            pins.push({ kind: 'plan', id: plan });
+          }
+          savePins(pins, has ? 'Removed ' + plan + ' plan pin.' : 'Pinned ' + plan + ' plan.');
+        });
+        planBox.appendChild(button);
+      });
+    }
+
+    var combinedRows = (data.combined_accounts || []).map(function (account) {
+      var role = el('div');
+      if (account.in_use) { role.appendChild(el('span', 'pill ok', 'in use')); }
+      else if (account.selected) { role.appendChild(el('span', 'pill info', 'selected')); }
+      if (account.next_live) { role.appendChild(el('span', 'pill info', 'next Live')); }
+      if (account.first_priority) { role.appendChild(el('span', 'pill ok', 'first priority')); }
+      if (account.pinned) { role.appendChild(el('span', 'pill info', 'Pinned')); }
+      if (!role.childNodes.length) { role.appendChild(el('span', 'muted', '—')); }
+      var state = el('div');
+      state.appendChild(el('span', account.host_state === 'eligible' || account.host_state === 'live next' || account.host_state === 'fill-first' ? 'pill ok' : 'pill warn', account.host_state || '—'));
+      if (account.warning) { state.appendChild(el('div', 'muted', account.warning)); }
+      return [
+        account.order ? '#' + account.order : '—',
+        account.label || 'Account',
+        role,
+        account.fill_first,
+        state,
+        usageCell(account.weekly_window, '—', true),
+        usageCell(account.five_hour_window, '—', true),
+        pinControls(account, data)
+      ];
+    });
+    replace(document.getElementById('combined-accounts'), [
+      combinedRows.length
+        ? table(['Live order', 'Account', 'Role', 'Fill-first', 'Host state', 'Weekly', 'Five-hour', 'Pins'], combinedRows)
+        : el('div', 'empty', 'No Codex accounts yet.')
+    ]);
+
     var readings = data.readings || 0;
     var outcomes = data.probe_outcomes || 0;
-    var metrics = document.getElementById('metrics');
-    var metricNodes = [
+    replace(document.getElementById('metrics'), [
       metric('Plugin', data.registered ? 'registered' : 'not registered'),
       metric('Providers', (data.providers && data.providers.length) ? data.providers.join(', ') : 'all'),
       metric('Version', data.version || 'dev'),
@@ -295,50 +470,25 @@ const StatusHTML = `<!doctype html>
       metric('Accounts probed OK', (data.accounts_succeeded || 0) + ' of ' + outcomes),
       metric('Accounts failed', data.accounts_failed || 0),
       metric('Picks handled', data.picks_handled || 0)
-    ];
-    replace(metrics, metricNodes);
+    ]);
 
     replace(document.getElementById('live-metrics'), [
       metric('Pool', livePoolLabel(data, live)),
       metric('Fail closed', live.source === 'allowlist' ? (live.fail_closed ? 'yes' : 'no') : '—'),
-      metric('In use', live.in_use_auth_id || 'idle'),
-      metric('Last used', live.last_auth_id || 'none yet'),
+      metric('In use', accountLabel(live.in_use_auth_id) === (live.in_use_auth_id || 'account') ? (live.in_use_auth_id || 'idle') : accountLabel(live.in_use_auth_id)),
+      metric('Last used', live.last_auth_id ? accountLabel(live.last_auth_id) : 'none yet'),
       metric('Last used at', live.last_picked_at ? new Date(live.last_picked_at).toLocaleString() : '—'),
-      metric('Next Live pick', live.next_auth_id || (live.enabled ? 'none eligible' : '—')),
-      metric('Host fill-first', live.fill_first_auth_id || (live.enabled ? 'none eligible' : '—')),
+      metric('Next Live pick', live.next_auth_id ? accountLabel(live.next_auth_id) : (live.enabled ? 'none eligible' : '—')),
+      metric('Host fill-first', live.fill_first_auth_id ? accountLabel(live.fill_first_auth_id) : (live.enabled ? 'none eligible' : '—')),
       metric('Picks / rejects', (live.picks || 0) + ' / ' + (live.rejects || 0)),
       metric('Last skips', liveSkipText(live.skips))
-    ]);
-    var liveRows = (live.accounts || []).map(function (account) {
-      var role = el('div');
-      if (account.in_use) { role.appendChild(el('span', 'pill ok', 'in use')); }
-      else if (account.last_selected) { role.appendChild(el('span', 'pill info', 'last used')); }
-      if (account.next_pick) { role.appendChild(el('span', 'pill info', 'next Live')); }
-      if (account.fill_first_next) { role.appendChild(el('span', 'pill ok', 'host fill-first')); }
-      if (!role.childNodes.length) { role.appendChild(el('span', 'muted', '—')); }
-      var state;
-      if (!account.present) { state = el('span', 'pill warn', 'missing'); }
-      else if (account.disabled) { state = el('span', 'pill bad', 'disabled'); }
-      else if (account.unavailable) { state = el('span', 'pill warn', 'unavailable'); }
-      else if (account.live_limit) { state = el('span', 'pill bad', 'live limit'); }
-      else if (account.cooling) { state = el('span', 'pill warn', 'cooldown'); }
-      else if (account.fill_first_next) { state = el('span', 'pill ok', 'fill-first'); }
-      else if (account.next_pick) { state = el('span', 'pill info', 'live next'); }
-      else if (account.eligible && !account.fill_first_next) { state = el('span', 'pill warn', 'priority skipped'); }
-      else { state = el('span', 'pill ok', 'eligible'); }
-      return ['#' + account.order, role, account.auth_id, state, account.account_priority, account.reason];
-    });
-    replace(document.getElementById('live-order'), [
-      live.enabled
-        ? table(['Order', 'Role', 'Credential', 'Host state', 'Account priority', 'Reason'], liveRows)
-        : el('div', 'empty', 'No Codex Live credentials available; Live stays with the host scheduler.')
     ]);
     var decisionRows = (live.decisions || []).map(function (decision) {
       return [
         decision.id,
         decision.at ? new Date(decision.at).toLocaleString() : '—',
         decision.outcome || '—',
-        decision.auth_id || '—',
+        decision.auth_id ? accountLabel(decision.auth_id) : '—',
         (decision.ready || 0) + ' / ' + (decision.matching || 0),
         liveSkipText(decision.skips) === 'none' ? (decision.reason || '—') : liveSkipText(decision.skips)
       ];
@@ -347,7 +497,7 @@ const StatusHTML = `<!doctype html>
       !live.enabled
         ? el('div', 'empty', '')
         : decisionRows.length
-          ? table(['ID', 'Time', 'Outcome', 'Credential', 'Ready / matching', 'Skips / reason'], decisionRows)
+          ? table(['ID', 'Time', 'Outcome', 'Account', 'Ready / matching', 'Skips / reason'], decisionRows)
           : el('div', 'empty', 'No Live decisions yet. They appear after the next Live pick.')
     ]);
 
@@ -357,30 +507,32 @@ const StatusHTML = `<!doctype html>
 
     var pinRows = (data.pins || []).map(function (pin) {
       return [
-        pin.provider, pin.model, pin.auth_id,
+        pin.provider, pin.model, accountLabel(pin.auth_id),
         new Date(pin.pinned_at).toLocaleString(),
         new Date(pin.last_picked_at).toLocaleString(),
         pin.missing_since ? new Date(pin.missing_since).toLocaleString() : 'present'
       ];
     });
-    replace(document.getElementById('pins'), [table(['Provider', 'Model', 'Credential', 'Pinned at', 'Last picked', 'Availability'], pinRows)]);
+    replace(document.getElementById('pins'), [table(['Provider', 'Model', 'Account', 'Pinned at', 'Last picked', 'Availability'], pinRows)]);
 
     var orderSections = [];
     (data.previews || []).forEach(function (route) {
+      if (route.provider === 'codex') { return; }
       var section = el('div');
       section.appendChild(el('h3', 'muted', route.provider + ' / ' + route.model));
       var rows = (route.accounts || []).map(function (account) {
         var result = account.order ? ('#' + account.order) : 'Excluded';
         if (account.next_pick) { result += ' · next pick'; }
         if (account.last_selected) { result += ' · last selected'; }
-        return [result, account.auth, account.account_priority, usageCell(account.weekly_window, account.weekly, true), usageCell(account.five_hour_window, account.five_hour, true), account.reason];
+        return [result, credentialLabel(account.auth), account.account_priority, usageCell(account.weekly_window, account.weekly, true), usageCell(account.five_hour_window, account.five_hour, true), account.reason];
       });
-      section.appendChild(table(['Order / outcome', 'Credential', 'Account priority', 'Weekly', 'Five-hour', 'Reason'], rows));
+      section.appendChild(table(['Order / outcome', 'Account', 'Account priority', 'Weekly', 'Five-hour', 'Reason'], rows));
       orderSections.push(section);
     });
     replace(document.getElementById('account-order'), orderSections.length ? orderSections : [el('div', 'empty', 'Configure preview_models or send a request to see the account order.')]);
 
     var rankedAuth = {};
+    (data.combined_accounts || []).forEach(function (account) { rankedAuth[account.auth_id] = true; });
     (data.previews || []).forEach(function (route) {
       (route.accounts || []).forEach(function (account) { rankedAuth[account.auth] = true; });
     });
@@ -388,7 +540,7 @@ const StatusHTML = `<!doctype html>
     (data.quota || []).forEach(function (account) {
       if (rankedAuth[account.auth] || rankedAuth[account.auth_id]) { return; }
       var label = el('div');
-      label.appendChild(el('code', null, account.auth || account.auth_id));
+      label.appendChild(el('code', null, credentialLabel(account.auth || account.auth_id)));
       if (account.group) { label.appendChild(el('div', 'muted', 'group ' + account.group)); }
       if (account.provider) { label.appendChild(el('div', 'muted', account.provider)); }
       if (account.error) {
@@ -413,14 +565,14 @@ const StatusHTML = `<!doctype html>
       });
       quotaRows[quotaRows.length - 1][4] = quotaRows[quotaRows.length - 1][4] + ' · reading ' + (account.probe_age || '—');
     });
-    replace(document.getElementById('quota'), [table(['Credential', 'Window', 'Usage', 'State', 'Reset / models'], quotaRows)]);
+    replace(document.getElementById('quota'), [table(['Account', 'Window', 'Usage', 'State', 'Reset / models'], quotaRows)]);
 
     var previewRows = (data.previews || []).map(function (preview) {
       var source = preview.observed_traffic ? el('span', 'pill info', 'observed traffic') : el('span', 'pill info', 'configured route');
       var decided = preview.ranked
         ? el('span', 'pill ok', 'quota ranking preview')
         : el('span', 'pill warn', 'delegated / no usable quota');
-      return [preview.provider, preview.model, preview.auth || '—', source, decided];
+      return [preview.provider, preview.model, preview.auth ? credentialLabel(preview.auth) : '—', source, decided];
     });
     replace(document.getElementById('previews'), [table(['Provider', 'Model', 'Previewed pick', 'Route source', 'Preview basis'], previewRows)]);
 
@@ -430,6 +582,10 @@ const StatusHTML = `<!doctype html>
     replace(document.getElementById('pick-counts'), [
       countRows.length ? table(['Provider', 'Picks handled', 'Decided by weekly-soonest'], countRows) : el('div', 'empty', 'No picks observed yet.')
     ]);
+  }
+
+  function credentialLabel(authId) {
+    return accountLabel(authId);
   }
 
   // fetchData loads the cached snapshot. It never sends the management key, so it is safe on the
@@ -449,7 +605,6 @@ const StatusHTML = `<!doctype html>
       })
       .catch(function (error) {
         lastError = error && error.message ? error.message : 'snapshot request failed';
-        // Keep the last good state on screen and say it may be stale.
         setBanner('error', 'Could not reload the snapshot: ' + lastError + '. Showing the last data received' +
           (lastData && lastData.generated_at ? ' at ' + new Date(lastData.generated_at).toLocaleString() : '') + '.');
       })

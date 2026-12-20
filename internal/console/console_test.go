@@ -23,6 +23,7 @@ type fakeSources struct {
 	pinned []router.PinView
 	// previewModels is the configured preview route list.
 	previewModels []router.PreviewModel
+	fillFirstPins []router.FillFirstPin
 	// quota is the readings the ranking uses.
 	quota router.Quota
 	// accounts is the latest probe outcome per credential.
@@ -91,11 +92,22 @@ func (f *fakeSources) Config() router.Config {
 	for _, preview := range f.previewModels {
 		raw += fmt.Sprintf("  - {provider: %s, model: %s}\n", preview.Provider, preview.Model)
 	}
+	if len(f.fillFirstPins) > 0 {
+		raw += "fill_first_pins:\n"
+		for _, pin := range f.fillFirstPins {
+			raw += fmt.Sprintf("  - {kind: %s, id: %s}\n", pin.Kind, pin.ID)
+		}
+	}
 	cfg, err := router.ParseConfig([]byte(raw))
 	if err != nil {
 		panic(err)
 	}
 	return cfg
+}
+
+func (f *fakeSources) SetFillFirstPins(pins []router.FillFirstPin) error {
+	f.fillFirstPins = append([]router.FillFirstPin(nil), pins...)
+	return nil
 }
 
 func (f *fakeSources) Live() live.Config { return f.liveConfig }
@@ -141,9 +153,11 @@ func TestStatusPageNamesCredentialsAndEmbedsPayload(t *testing.T) {
 	if strings.Contains(body, "Auth (redacted)") {
 		t.Fatal("page still labels the auth column as redacted")
 	}
-	// CPA names this entity a credential; the page uses the same word as the host.
-	if !strings.Contains(body, "'Credential'") {
-		t.Fatal("page does not label the credential column the way CPA does")
+	if !strings.Contains(body, "'Account'") {
+		t.Fatal("page does not label the combined account column")
+	}
+	if !strings.Contains(body, "combined_accounts") || !strings.Contains(body, "fill_first") {
+		t.Fatal("page bootstrap is missing combined-row fields")
 	}
 	if !strings.Contains(body, "Routing previews") || !strings.Contains(body, "Weekly-soonest") {
 		t.Fatal("page does not explain the ranking and the previews")
@@ -363,8 +377,11 @@ func TestPreviewsComeFromConfigAndPinsOnly(t *testing.T) {
 		if !want[key] {
 			t.Errorf("preview %+v is not a configured or observed route", preview)
 		}
-		if len(preview.Accounts) == 0 {
+		if preview.Provider != "codex" && len(preview.Accounts) == 0 {
 			t.Errorf("preview %+v has no ranking explanations", preview)
+		}
+		if preview.Provider == "codex" && len(preview.Accounts) != 0 {
+			t.Errorf("codex preview %+v still reprints a per-model account table", preview)
 		}
 	}
 	for _, preview := range view.Previews {
@@ -392,17 +409,29 @@ func TestScheduleOutcomeAddsCodexWhenQuotaExistsWithoutPin(t *testing.T) {
 		Windows:   []router.QuotaWindow{{Minutes: 10080, UsedPercent: 0, ResetsAt: now.Add(6 * 24 * time.Hour)}},
 	}
 	view := handler.statusView(context.Background())
-	var sawCodex bool
+	var sawCodexPreview bool
 	for _, preview := range view.Previews {
 		if preview.Provider == "codex" && preview.Model == "gpt-6.1-sol" {
-			sawCodex = true
-			if len(preview.Accounts) == 0 {
-				t.Fatal("codex schedule table has no priority rows")
+			sawCodexPreview = true
+			if len(preview.Accounts) != 0 {
+				t.Fatal("codex preview still carries a duplicate account table")
 			}
 		}
 	}
-	if !sawCodex {
-		t.Fatalf("previews = %+v, want codex / gpt-6.1-sol fill-first table", view.Previews)
+	if !sawCodexPreview {
+		t.Fatalf("previews = %+v, want codex / gpt-6.1-sol next-pick preview", view.Previews)
+	}
+	var sawCombined bool
+	for _, account := range view.CombinedAccounts {
+		if account.AuthID == "codex-primary-account.json" {
+			sawCombined = true
+			if account.WeeklyWindow == nil {
+				t.Fatal("combined Codex row has no weekly window")
+			}
+		}
+	}
+	if !sawCombined {
+		t.Fatalf("combined = %+v, want the Codex account on the combined list", view.CombinedAccounts)
 	}
 }
 
@@ -419,15 +448,10 @@ func TestScheduleOutcomeIncludesUsageWindowsForBars(t *testing.T) {
 		},
 	}
 	view := handler.statusView(context.Background())
-	var row *RankingView
-	for i := range view.Previews {
-		if view.Previews[i].Provider != "codex" {
-			continue
-		}
-		for j := range view.Previews[i].Accounts {
-			if view.Previews[i].Accounts[j].Auth == authID {
-				row = &view.Previews[i].Accounts[j]
-			}
+	var row *CombinedAccountView
+	for i := range view.CombinedAccounts {
+		if view.CombinedAccounts[i].AuthID == authID {
+			row = &view.CombinedAccounts[i]
 		}
 	}
 	if row == nil || row.WeeklyWindow == nil || row.FiveHourWindow == nil {
@@ -437,7 +461,7 @@ func TestScheduleOutcomeIncludesUsageWindowsForBars(t *testing.T) {
 		t.Fatalf("remaining weekly=%v five-hour=%v", row.WeeklyWindow.RemainingPct, row.FiveHourWindow.RemainingPct)
 	}
 	if !strings.Contains(StatusHTML, "usageCell(account.weekly_window") {
-		t.Fatal("schedule table does not render usage bars")
+		t.Fatal("combined table does not render usage bars")
 	}
 }
 
@@ -739,6 +763,9 @@ func TestResourcesIncludePageAndData(t *testing.T) {
 	if _, ok := byPath[DataResourcePath]; !ok {
 		t.Fatalf("resources = %+v, want the data route", byPath)
 	}
+	if _, ok := byPath[EmbedResourcePath]; !ok {
+		t.Fatalf("resources = %+v, want the embed route", byPath)
+	}
 	if byPath[ResourcePath].Menu == "" {
 		t.Error("the page route needs a menu label")
 	}
@@ -754,6 +781,9 @@ func TestRoutesIncludeDataAndRefresh(t *testing.T) {
 	}
 	if methods[RefreshPath] != http.MethodPost {
 		t.Errorf("refresh route method = %q, want POST", methods[RefreshPath])
+	}
+	if methods[FillFirstPinsPath] != http.MethodPost {
+		t.Errorf("fill-first-pins route method = %q, want POST", methods[FillFirstPinsPath])
 	}
 	if RefreshURL != "/v0/management/plugins/expiring-first/refresh" {
 		t.Errorf("RefreshURL = %q, want the host's v0 plugin management prefix", RefreshURL)
@@ -816,5 +846,163 @@ func TestQuotaViewOmitsClaudeGPTWindows(t *testing.T) {
 	view := handler.quotaView(context.Background())
 	if len(view) != 1 || len(view[0].Windows) != 1 || view[0].Windows[0].Models[0] != "gemini" {
 		t.Fatalf("quota view = %+v, want only gemini windows", view)
+	}
+}
+
+func TestCombinedAccountsUseOperatorLabelsAndFillFirst(t *testing.T) {
+	handler, sources := newTestHandler()
+	sources.liveConfig = live.Config{AuthIDs: []string{"team.json", "karl.json", "alice.json"}, Strategy: live.StrategyFillFirst, FailClosed: true}
+	sources.liveStats = live.Stats{LastAuthID: "team.json", LastAt: now}
+	sources.candidates = map[string][]pluginapi.SchedulerAuthCandidate{
+		"codex": {
+			{ID: "team.json", Provider: "codex", Priority: 100, Attributes: map[string]string{"plan_type": "team"}},
+			{ID: "karl.json", Provider: "codex", Priority: 99, Attributes: map[string]string{"plan_type": "plus"}},
+			{ID: "alice.json", Provider: "codex", Priority: 98, Attributes: map[string]string{"plan_type": "plus"}},
+		},
+	}
+	sources.quota = router.Quota{
+		"team.json":  {UpdatedAt: now, Windows: []router.QuotaWindow{{Minutes: 10080, UsedPercent: 10, ResetsAt: now.Add(48 * time.Hour)}, {Minutes: 300, UsedPercent: 20, ResetsAt: now.Add(time.Hour)}}},
+		"karl.json":  {UpdatedAt: now, Windows: []router.QuotaWindow{{Minutes: 10080, UsedPercent: 40, ResetsAt: now.Add(24 * time.Hour)}, {Minutes: 300, UsedPercent: 10, ResetsAt: now.Add(2 * time.Hour)}}},
+		"alice.json": {UpdatedAt: now, Windows: []router.QuotaWindow{{Minutes: 10080, UsedPercent: 5, ResetsAt: now.Add(72 * time.Hour)}, {Minutes: 300, UsedPercent: 0, ResetsAt: now.Add(3 * time.Hour)}}},
+	}
+	view := handler.statusView(context.Background())
+	if len(view.CombinedAccounts) != 3 {
+		t.Fatalf("combined = %+v, want Team, Karl Plus, Alice Plus", view.CombinedAccounts)
+	}
+	if view.CombinedAccounts[0].Label != "Team" || view.CombinedAccounts[1].Label != "Karl Plus" || view.CombinedAccounts[2].Label != "Alice Plus" {
+		t.Fatalf("labels = %+v", view.CombinedAccounts)
+	}
+	if view.CombinedAccounts[0].Order != 1 || view.CombinedAccounts[0].Role != "in use" || !view.CombinedAccounts[0].NextLive {
+		t.Fatalf("team row = %+v, want Live order 1 in use and next Live", view.CombinedAccounts[0])
+	}
+	if view.SelectedLabel != "Team" || view.NextLiveLabel != "Team" || view.Idle {
+		t.Fatalf("chips selected=%q next=%q idle=%v", view.SelectedLabel, view.NextLiveLabel, view.Idle)
+	}
+	if view.CombinedAccounts[0].WeeklyWindow == nil || view.CombinedAccounts[0].FiveHourWindow == nil {
+		t.Fatal("combined row missing usage bars")
+	}
+	for _, preview := range view.Previews {
+		if preview.Provider == "codex" && len(preview.Accounts) != 0 {
+			t.Fatalf("duplicate Codex table on %s/%s", preview.Provider, preview.Model)
+		}
+	}
+}
+
+func TestFillFirstPinsShowOnCombinedRowAndLeaveLiveOrder(t *testing.T) {
+	handler, sources := newTestHandler()
+	sources.liveConfig = live.Config{AuthIDs: []string{"team.json", "alice.json"}, Strategy: live.StrategyFillFirst, FailClosed: true}
+	sources.fillFirstPins = []router.FillFirstPin{{Kind: router.FillFirstPinKindAuth, ID: "alice.json"}}
+	sources.candidates = map[string][]pluginapi.SchedulerAuthCandidate{
+		"codex": {
+			{ID: "team.json", Provider: "codex", Priority: 100, Attributes: map[string]string{"plan_type": "team"}},
+			{ID: "alice.json", Provider: "codex", Priority: 50, Attributes: map[string]string{"plan_type": "plus"}},
+		},
+	}
+	sources.quota = router.Quota{
+		"team.json":  {UpdatedAt: now, Windows: []router.QuotaWindow{{Minutes: 10080, UsedPercent: 10, ResetsAt: now.Add(24 * time.Hour)}}},
+		"alice.json": {UpdatedAt: now, Windows: []router.QuotaWindow{{Minutes: 10080, UsedPercent: 80, ResetsAt: now.Add(72 * time.Hour)}}},
+	}
+	view := handler.statusView(context.Background())
+	if view.Live.NextAuthID != "team.json" {
+		t.Fatalf("next Live = %q, want team.json despite fill_first_pins", view.Live.NextAuthID)
+	}
+	byID := map[string]CombinedAccountView{}
+	for _, account := range view.CombinedAccounts {
+		byID[account.AuthID] = account
+	}
+	if !byID["alice.json"].Pinned || byID["alice.json"].FillFirst != 100 || !byID["alice.json"].FirstPriority {
+		t.Fatalf("alice = %+v, want pinned first priority 100", byID["alice.json"])
+	}
+	if byID["team.json"].Pinned || byID["team.json"].FillFirst != 99 {
+		t.Fatalf("team = %+v, want auto 99 below the pin", byID["team.json"])
+	}
+	if view.FirstPriorityLabel != "Alice Plus" {
+		t.Fatalf("first priority chip = %q, want Alice Plus", view.FirstPriorityLabel)
+	}
+}
+
+func TestPinnedExhaustedShowsWarning(t *testing.T) {
+	handler, sources := newTestHandler()
+	sources.liveConfig = live.Config{Strategy: live.StrategyFillFirst}
+	sources.fillFirstPins = []router.FillFirstPin{{Kind: router.FillFirstPinKindAuth, ID: "alice.json"}}
+	sources.candidates = map[string][]pluginapi.SchedulerAuthCandidate{
+		"codex": {{ID: "alice.json", Provider: "codex", Priority: 0, Attributes: map[string]string{"plan_type": "plus"}}},
+	}
+	sources.quota = router.Quota{
+		"alice.json": {UpdatedAt: now, Windows: []router.QuotaWindow{
+			{Minutes: 10080, UsedPercent: 10, ResetsAt: now.Add(48 * time.Hour)},
+			{Minutes: 300, UsedPercent: 100, ResetsAt: now.Add(time.Hour)},
+		}},
+	}
+	view := handler.statusView(context.Background())
+	if len(view.CombinedAccounts) != 1 {
+		t.Fatalf("combined = %+v", view.CombinedAccounts)
+	}
+	row := view.CombinedAccounts[0]
+	if !row.Pinned || row.FillFirst != 100 || row.Warning != "Pinned; exhausted" {
+		t.Fatalf("pinned exhausted = %+v", row)
+	}
+}
+
+func TestEmbedHidesProbeChrome(t *testing.T) {
+	handler, _ := newTestHandler()
+	resp, errHandle := handler.Handle(context.Background(), pluginapi.ManagementRequest{
+		Method: http.MethodGet,
+		Path:   "/v0/resource/plugins/expiring-first/embed",
+	})
+	if errHandle != nil {
+		t.Fatal(errHandle)
+	}
+	body := string(resp.Body)
+	if !strings.Contains(body, `class="embed"`) {
+		t.Fatal("embed page is missing the embed body class")
+	}
+	if !strings.Contains(StatusHTML, "body.embed .details") || !strings.Contains(StatusHTML, "body.embed .mgmt") {
+		t.Fatal("embed CSS does not hide details and the management-key toolbar")
+	}
+	query, errQuery := handler.Handle(context.Background(), pluginapi.ManagementRequest{
+		Method: http.MethodGet,
+		Path:   "/v0/resource/plugins/expiring-first/status",
+		Query:  map[string][]string{"embed": {"1"}},
+	})
+	if errQuery != nil {
+		t.Fatal(errQuery)
+	}
+	if !strings.Contains(string(query.Body), `class="embed"`) {
+		t.Fatal("?embed=1 did not mark the page as embed")
+	}
+}
+
+func TestFillFirstPinsRouteSavesList(t *testing.T) {
+	handler, sources := newTestHandler()
+	resp, errHandle := handler.Handle(context.Background(), pluginapi.ManagementRequest{
+		Method: http.MethodPost,
+		Path:   "/v0/management/plugins/expiring-first/fill-first-pins",
+		Body:   []byte(`{"fill_first_pins":[{"kind":"plan","id":"team"},{"kind":"auth","id":"alice.json"}]}`),
+	})
+	if errHandle != nil {
+		t.Fatal(errHandle)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if len(sources.fillFirstPins) != 2 || sources.fillFirstPins[0].Kind != router.FillFirstPinKindPlan || sources.fillFirstPins[1].ID != "alice.json" {
+		t.Fatalf("saved pins = %+v", sources.fillFirstPins)
+	}
+	if sources.refreshed != 0 {
+		t.Fatal("saving pins started a probe")
+	}
+	var view StatusView
+	if errUnmarshal := json.Unmarshal(resp.Body, &view); errUnmarshal != nil {
+		t.Fatal(errUnmarshal)
+	}
+	if len(view.FillFirstPins) != 2 {
+		t.Fatalf("response pins = %+v", view.FillFirstPins)
+	}
+}
+
+func TestPageDoesNotReprintCodexUnderEveryPreviewModel(t *testing.T) {
+	if !strings.Contains(StatusHTML, "route.provider === 'codex'") {
+		t.Fatal("page still renders Codex rows under every preview model")
 	}
 }

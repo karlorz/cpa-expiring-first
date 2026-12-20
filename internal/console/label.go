@@ -1,0 +1,92 @@
+package console
+
+import (
+	"path/filepath"
+	"strings"
+	"unicode"
+)
+
+// credentialLabel maps a credential filename and optional host plan_type onto the operator
+// labels used on the status page. It never returns emails, tokens, SDP, or call IDs.
+func credentialLabel(authID, planType string) string {
+	stem := credentialStem(authID)
+	if strings.Contains(stem, "@") || strings.Contains(stem, "token") || strings.Contains(stem, "sdp") {
+		return "Account"
+	}
+	switch {
+	case strings.Contains(stem, "karl"):
+		return "Karl Plus"
+	case strings.Contains(stem, "alice"):
+		return "Alice Plus"
+	case planMatches(stem, planType, "team"):
+		return "Team"
+	}
+	switch strings.ToLower(strings.TrimSpace(planType)) {
+	case "plus":
+		return withPlanSuffix(titleStem(stem), "Plus")
+	case "pro":
+		return withPlanSuffix(titleStem(stem), "Pro")
+	case "team":
+		return "Team"
+	}
+	if stem == "" {
+		return "Account"
+	}
+	return titleStem(stem)
+}
+
+func planMatches(stem, planType, planID string) bool {
+	if strings.ToLower(strings.TrimSpace(planType)) == planID {
+		return true
+	}
+	return stem == planID || strings.HasSuffix(stem, "-"+planID) || strings.HasSuffix(stem, "_"+planID)
+}
+
+func credentialStem(authID string) string {
+	base := strings.ToLower(strings.TrimSpace(filepath.Base(authID)))
+	return strings.TrimSuffix(base, ".json")
+}
+
+func withPlanSuffix(title, plan string) string {
+	if title == "" || title == "Account" || strings.EqualFold(title, plan) {
+		return plan
+	}
+	suffix := " " + plan
+	if strings.HasSuffix(title, suffix) {
+		return title
+	}
+	return title + suffix
+}
+
+func titleStem(stem string) string {
+	parts := strings.FieldsFunc(stem, func(r rune) bool {
+		return r == '-' || r == '_' || r == '.'
+	})
+	skip := map[string]bool{"codex": true, "antigravity": true, "claude": true, "xai": true, "account": true, "primary": true, "backup": true, "json": true}
+	words := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if skip[part] {
+			continue
+		}
+		if part == "" {
+			continue
+		}
+		runes := []rune(part)
+		runes[0] = unicode.ToUpper(runes[0])
+		words = append(words, string(runes))
+	}
+	if len(words) == 0 {
+		for _, part := range parts {
+			if part == "" || part == "json" {
+				continue
+			}
+			runes := []rune(part)
+			runes[0] = unicode.ToUpper(runes[0])
+			words = append(words, string(runes))
+		}
+	}
+	if len(words) == 0 {
+		return "Account"
+	}
+	return strings.Join(words, " ")
+}

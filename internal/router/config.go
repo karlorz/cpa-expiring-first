@@ -67,6 +67,8 @@ type Config struct {
 	failClosed bool
 	// previewModels lists the provider+model routes the console previews next picks for.
 	previewModels []PreviewModel
+	// fillFirstPins is the operator pin list applied after weekly-soonest ranking.
+	fillFirstPins []FillFirstPin
 	// probeAntigravityClaudeGPT probes Antigravity Claude/GPT/OpenAI quota. Default is off.
 	probeAntigravityClaudeGPT bool
 	// writePriorities writes weekly-soonest order into credential priority after each probe.
@@ -219,6 +221,17 @@ func (c Config) PreviewModels() []PreviewModel {
 	return models
 }
 
+// FillFirstPins reports the operator pin list applied after weekly-soonest ranking.
+func (c Config) FillFirstPins() []FillFirstPin {
+	return cloneFillFirstPins(c.fillFirstPins)
+}
+
+// WithFillFirstPins returns a copy with pins replaced. It does not change live_auth_ids.
+func (c Config) WithFillFirstPins(pins []FillFirstPin) Config {
+	c.fillFirstPins = cloneFillFirstPins(pins)
+	return c
+}
+
 // Applies reports whether the plugin routes the given provider key.
 func (c Config) Applies(provider string) bool {
 	if c.providers == nil {
@@ -264,6 +277,7 @@ type rawConfig struct {
 	CodexWindowStartAfter     string         `yaml:"codex_window_start_after"`
 	CodexWindowStartJitter    string         `yaml:"codex_window_start_jitter"`
 	CodexWindowStartModel     string         `yaml:"codex_window_start_model"`
+	FillFirstPins             []FillFirstPin `yaml:"fill_first_pins"`
 }
 
 // ParseConfig decodes the plugins.configs.expiring-first YAML block. Unknown keys such as
@@ -382,6 +396,12 @@ func ParseConfig(raw []byte) (Config, error) {
 		seenPreview[entry] = struct{}{}
 		cfg.previewModels = append(cfg.previewModels, entry)
 	}
+
+	pins, errPins := normalizeFillFirstPins(parsed.FillFirstPins)
+	if errPins != nil {
+		return Config{}, errPins
+	}
+	cfg.fillFirstPins = pins
 	return cfg, nil
 }
 

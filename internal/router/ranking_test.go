@@ -367,3 +367,97 @@ func TestCodexWebsocketPoolStillHasWeeklySoonestOrder(t *testing.T) {
 		t.Fatalf("codex priority writes=%+v", writes)
 	}
 }
+
+func TestEmptyFillFirstPinsMatchesWeeklySoonestIntegers(t *testing.T) {
+	rows := []CandidateRank{
+		{AuthID: "soon", Order: 1, Priority: 97},
+		{AuthID: "later", Order: 2, Priority: 96},
+		{AuthID: "exhausted", Order: 0, Priority: 96, Reason: "Five-hour quota exhausted"},
+	}
+	before := AssignPriorityWrites(rows)
+	after := AssignPriorityWrites(ApplyFillFirstPins(append([]CandidateRank(nil), rows...), nil, nil))
+	if len(before) != len(after) {
+		t.Fatalf("empty pins writes = %+v, want %+v", after, before)
+	}
+	for i := range before {
+		if before[i] != after[i] {
+			t.Fatalf("empty pins writes = %+v, want %+v", after, before)
+		}
+	}
+}
+
+func TestPlanPinExpandsAndAuthPinIsExact(t *testing.T) {
+	rows := []CandidateRank{
+		{AuthID: "alice.json", Order: 1, Priority: 98},
+		{AuthID: "team.json", Order: 2, Priority: 97},
+		{AuthID: "karl.json", Order: 3, Priority: 96},
+	}
+	plans := map[string]string{"team.json": "team", "alice.json": "plus", "karl.json": "plus"}
+	planType := func(id string) string { return plans[id] }
+
+	planPinned := ApplyFillFirstPins(append([]CandidateRank(nil), rows...), []FillFirstPin{{Kind: FillFirstPinKindPlan, ID: "team"}}, planType)
+	got := map[string]CandidateRank{}
+	for _, row := range planPinned {
+		got[row.AuthID] = row
+	}
+	if !got["team.json"].Pinned || got["team.json"].FillFirst != 100 {
+		t.Fatalf("plan pin = %+v, want Team at 100", planPinned)
+	}
+	if got["alice.json"].Pinned || got["alice.json"].FillFirst != 99 {
+		t.Fatalf("unpinned after plan = %+v, want Alice auto 99", planPinned)
+	}
+
+	authPinned := ApplyFillFirstPins(append([]CandidateRank(nil), rows...), []FillFirstPin{{Kind: FillFirstPinKindAuth, ID: "karl.json"}}, planType)
+	got = map[string]CandidateRank{}
+	for _, row := range authPinned {
+		got[row.AuthID] = row
+	}
+	if !got["karl.json"].Pinned || got["karl.json"].FillFirst != 100 || got["alice.json"].FillFirst != 99 {
+		t.Fatalf("auth pin = %+v, want Karl exact 100 then weekly-soonest", authPinned)
+	}
+}
+
+func TestMultiPinOrderAndPinnedExhaustedKeepsInteger(t *testing.T) {
+	rows := []CandidateRank{
+		{AuthID: "soon", Order: 1, Priority: 50},
+		{AuthID: "later", Order: 2, Priority: 49},
+		{AuthID: "exhausted", Order: 0, Priority: 0, Reason: "Five-hour quota exhausted"},
+	}
+	pinned := ApplyFillFirstPins(rows, []FillFirstPin{
+		{Kind: FillFirstPinKindAuth, ID: "later"},
+		{Kind: FillFirstPinKindAuth, ID: "exhausted"},
+	}, nil)
+	got := map[string]int{}
+	var exhausted CandidateRank
+	for _, row := range pinned {
+		got[row.AuthID] = row.FillFirst
+		if row.AuthID == "exhausted" {
+			exhausted = row
+		}
+	}
+	if got["later"] != 100 || got["exhausted"] != 99 || got["soon"] != 98 {
+		t.Fatalf("multi-pin integers = %+v", pinned)
+	}
+	if !exhausted.Pinned || exhausted.Reason != "Five-hour quota exhausted" {
+		t.Fatalf("pinned exhausted = %+v, want warning kept", exhausted)
+	}
+	writes := AssignPriorityWrites(pinned)
+	written := map[string]int{}
+	for _, write := range writes {
+		written[write.AuthID] = write.To
+	}
+	if written["later"] != 100 || written["exhausted"] != 99 || written["soon"] != 98 {
+		t.Fatalf("pinned writes = %+v", writes)
+	}
+}
+
+func TestFillFirstPinsDoNotChangeLiveAllowlistOrder(t *testing.T) {
+	cfg, err := ParseConfig([]byte("live_auth_ids: [team.json, karl.json, alice.json]\nfill_first_pins:\n  - {kind: auth, id: alice.json}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := cfg.LiveAuthIDs()
+	if len(ids) != 3 || ids[0] != "team.json" || ids[1] != "karl.json" || ids[2] != "alice.json" {
+		t.Fatalf("LiveAuthIDs() = %v, want allowlist order unchanged by fill_first_pins", ids)
+	}
+}

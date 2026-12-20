@@ -40,19 +40,29 @@ const (
 	// StatusDataPath is the plugin-relative path of the cached snapshot as JSON. It is registered
 	// both as a public resource and as a management route.
 	StatusDataPath = "/plugins/expiring-first/data"
+	// EmbedPath is the plugin-relative embed page, the same combined form without probe chrome.
+	EmbedPath = "/plugins/expiring-first/embed"
+	// FillFirstPinsPath saves fill_first_pins through the management-key POST.
+	FillFirstPinsPath = "/plugins/expiring-first/fill-first-pins"
 	// ResourcePath is the host-relative resource route the host resolves to the page.
 	ResourcePath = "/status"
 	// DataResourcePath is the host-relative resource route the host resolves to the snapshot.
 	DataResourcePath = "/data"
+	// EmbedResourcePath is the host-relative embed page for a chat-room iframe.
+	EmbedResourcePath = "/embed"
 	// ResourceURL is the absolute path the page is reachable at in a browser.
 	ResourceURL = "/v0/resource/plugins/expiring-first/status"
 	// DataURL is the absolute path the page reloads its snapshot from. It is same-origin with
 	// the page and needs no management key.
 	DataURL = "/v0/resource/plugins/expiring-first/data"
+	// EmbedURL is the absolute embed page path.
+	EmbedURL = "/v0/resource/plugins/expiring-first/embed"
 	// RefreshURL is the absolute management path the page posts to for an on-demand probe. It
 	// requires the host's management key. The host mounts plugin management routes under
 	// /v0/management only; it does not dispatch plugin-owned routes under /v8/management.
 	RefreshURL = "/v0/management/plugins/expiring-first/refresh"
+	// FillFirstPinsURL is the absolute management path that saves fill_first_pins.
+	FillFirstPinsURL = "/v0/management/plugins/expiring-first/fill-first-pins"
 )
 
 // Sources is the read-only view the console renders. main.go implements it over the scheduler,
@@ -77,6 +87,9 @@ type Sources interface {
 	LiveStats() live.Stats
 	// Refresh runs one probe cycle.
 	Refresh(ctx context.Context) error
+	// SetFillFirstPins replaces the in-memory fill_first_pins list. write_priorities applies
+	// it on the next probe. It does not change live_auth_ids.
+	SetFillFirstPins(pins []router.FillFirstPin) error
 	// Enabled reports that the plugin is loaded and its routes are registered. It is not proof
 	// that the host routed traffic here, so the page must not present it as active serving.
 	Enabled() bool
@@ -108,6 +121,7 @@ func Routes() []pluginapi.ManagementRoute {
 		{Method: http.MethodGet, Path: QuotaPath, Description: "Quota readings used by the ranking, keyed by CPA's credential ID."},
 		{Method: http.MethodGet, Path: StatusDataPath, Description: "Cached console snapshot as JSON. Reads state only and never starts a probe."},
 		{Method: http.MethodPost, Path: RefreshPath, Description: "Run one quota probe cycle now. Requires the host management key."},
+		{Method: http.MethodPost, Path: FillFirstPinsPath, Description: "Save fill_first_pins. Requires the host management key. Does not change live_auth_ids."},
 	}
 }
 
@@ -126,6 +140,10 @@ func Resources() []pluginapi.ResourceRoute {
 			Path:        DataResourcePath,
 			Description: "Cached expiring-first snapshot as JSON, reloaded by the status page. Never starts a probe.",
 		},
+		{
+			Path:        EmbedResourcePath,
+			Description: "Compact combined account form for a chat-room iframe. Hides probe chrome and folded details.",
+		},
 	}
 }
 
@@ -139,7 +157,9 @@ func (h *Handler) Handle(ctx context.Context, req pluginapi.ManagementRequest) (
 
 	switch {
 	case path == StatusPath && method == http.MethodGet:
-		return h.statusPage(ctx), nil
+		return h.statusPage(ctx, queryFlag(req, "embed")), nil
+	case path == EmbedPath && method == http.MethodGet:
+		return h.statusPage(ctx, true), nil
 	case path == StatusDataPath && method == http.MethodGet:
 		return jsonResponse(http.StatusOK, h.statusView(ctx)), nil
 	case path == PinsPath && method == http.MethodGet:
@@ -148,6 +168,8 @@ func (h *Handler) Handle(ctx context.Context, req pluginapi.ManagementRequest) (
 		return jsonResponse(http.StatusOK, h.quotaView(ctx)), nil
 	case path == RefreshPath && method == http.MethodPost:
 		return h.refresh(ctx), nil
+	case path == FillFirstPinsPath && method == http.MethodPost:
+		return h.saveFillFirstPins(ctx, req.Body), nil
 	default:
 		return jsonResponse(http.StatusNotFound, map[string]string{"error": "route not found"}), nil
 	}
@@ -168,8 +190,20 @@ func normalizePath(path string) string {
 		return StatusPath
 	case DataResourcePath:
 		return StatusDataPath
+	case EmbedResourcePath:
+		return EmbedPath
 	}
 	return path
+}
+
+func queryFlag(req pluginapi.ManagementRequest, name string) bool {
+	for _, value := range req.Query[name] {
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "1", "true", "yes":
+			return true
+		}
+	}
+	return false
 }
 
 // PinView is the JSON shape of one pin.
@@ -239,6 +273,27 @@ type RankingView struct {
 	LastSelected   bool             `json:"last_selected"`
 }
 
+// CombinedAccountView is one row of the compact Codex/Live account list.
+type CombinedAccountView struct {
+	Order          int              `json:"order"`
+	Label          string           `json:"label"`
+	AuthID         string           `json:"auth_id"`
+	Provider       string           `json:"provider"`
+	Role           string           `json:"role"`
+	FillFirst      int              `json:"fill_first"`
+	FirstPriority  bool             `json:"first_priority"`
+	Pinned         bool             `json:"pinned"`
+	HostState      string           `json:"host_state"`
+	Warning        string           `json:"warning,omitempty"`
+	PlanType       string           `json:"plan_type,omitempty"`
+	WeeklyWindow   *QuotaWindowView `json:"weekly_window,omitempty"`
+	FiveHourWindow *QuotaWindowView `json:"five_hour_window,omitempty"`
+	NextLive       bool             `json:"next_live"`
+	InUse          bool             `json:"in_use"`
+	Selected       bool             `json:"selected"`
+	Eligible       bool             `json:"eligible"`
+}
+
 // PickCountView is the JSON shape of one provider's pick counters.
 type PickCountView struct {
 	Provider string `json:"provider"`
@@ -275,6 +330,14 @@ type StatusView struct {
 	PicksHandled int64     `json:"picks_handled"`
 	PicksRanked  int64     `json:"picks_ranked"`
 	GeneratedAt  time.Time `json:"generated_at"`
+	// Compact combined-form chips and the single Codex/Live account list.
+	SelectedLabel      string                `json:"selected_label,omitempty"`
+	FirstPriorityLabel string                `json:"first_priority_label,omitempty"`
+	NextLiveLabel      string                `json:"next_live_label,omitempty"`
+	Idle               bool                  `json:"idle"`
+	FailClosed         bool                  `json:"fail_closed"`
+	CombinedAccounts   []CombinedAccountView `json:"combined_accounts"`
+	FillFirstPins      []router.FillFirstPin `json:"fill_first_pins,omitempty"`
 }
 
 // LiveView is Codex Live/Realtime pool usage and fill-first scheduling. Weekly and five-hour
@@ -497,6 +560,9 @@ func (h *Handler) previewRoutes(byProvider map[string][]pluginapi.SchedulerAuthC
 					reason = "Ordered by reset, priority, then auth ID"
 				}
 			}
+			if views[index].Provider == "codex" {
+				continue
+			}
 			weekly, fiveHour, weeklyWindow, fiveHourWindow := quotaSummary(quota[row.AuthID], views[index].Model, now)
 			entry := RankingView{Order: row.Order, Auth: row.AuthID, Priority: row.Priority, FiveHour: fiveHour, Weekly: weekly, WeeklyWindow: weeklyWindow, FiveHourWindow: fiveHourWindow, Reason: reason, Next: row.Order == 1, ResetIn: "Window reset / not started"}
 			if !row.ResetsAt.IsZero() {
@@ -578,32 +644,225 @@ func (h *Handler) statusView(ctx context.Context) StatusView {
 	counts := h.pickCounts()
 	readings, outcomes, succeeded, failed := h.probeCounts()
 	liveView := h.liveView(liveConfig, byProvider)
+	combined := h.combinedAccounts(byProvider, liveView)
 
 	view := StatusView{
-		Version:           h.sources.Version(),
-		Registered:        h.sources.Enabled(),
-		Providers:         h.sources.Config().Providers(),
-		ProbeInterval:     h.sources.ProbeInterval().String(),
-		LastProbeAt:       h.sources.LastProbeAt().UTC(),
-		LiveEnabled:       liveView.Enabled,
-		LivePoolSize:      liveView.PoolSize,
-		LiveStrategy:      liveConfig.Strategy,
-		Live:              liveView,
-		Pins:              h.pinsView(),
-		Quota:             quota,
-		Previews:          previews,
-		PickCounts:        counts,
-		Readings:          readings,
-		ProbeOutcomes:     outcomes,
-		AccountsSucceeded: succeeded,
-		AccountsFailed:    failed,
-		GeneratedAt:       h.now().UTC(),
+		Version:            h.sources.Version(),
+		Registered:         h.sources.Enabled(),
+		Providers:          h.sources.Config().Providers(),
+		ProbeInterval:      h.sources.ProbeInterval().String(),
+		LastProbeAt:        h.sources.LastProbeAt().UTC(),
+		LiveEnabled:        liveView.Enabled,
+		LivePoolSize:       liveView.PoolSize,
+		LiveStrategy:       liveConfig.Strategy,
+		Live:               liveView,
+		Pins:               h.pinsView(),
+		Quota:              quota,
+		Previews:           previews,
+		PickCounts:         counts,
+		Readings:           readings,
+		ProbeOutcomes:      outcomes,
+		AccountsSucceeded:  succeeded,
+		AccountsFailed:     failed,
+		GeneratedAt:        h.now().UTC(),
+		Idle:               liveView.InUseAuthID == "",
+		FailClosed:         liveView.FailClosed,
+		CombinedAccounts:   combined,
+		FillFirstPins:      h.sources.Config().FillFirstPins(),
+		SelectedLabel:      chipLabel(combined, func(row CombinedAccountView) bool { return row.InUse || row.Selected }),
+		FirstPriorityLabel: chipLabel(combined, func(row CombinedAccountView) bool { return row.FirstPriority }),
+		NextLiveLabel:      chipLabel(combined, func(row CombinedAccountView) bool { return row.NextLive }),
 	}
 	for _, count := range counts {
 		view.PicksHandled += count.Handled
 		view.PicksRanked += count.Ranked
 	}
 	return view
+}
+
+func chipLabel(rows []CombinedAccountView, match func(CombinedAccountView) bool) string {
+	for _, row := range rows {
+		if match(row) {
+			return row.Label
+		}
+	}
+	return ""
+}
+
+func (h *Handler) combinedAccounts(byProvider map[string][]pluginapi.SchedulerAuthCandidate, liveView LiveView) []CombinedAccountView {
+	cfg := h.sources.Config()
+	now := h.now().UTC()
+	quota := h.sources.Quota()
+	planByID := make(map[string]string)
+	for _, account := range h.sources.Accounts() {
+		if account.PlanType != "" {
+			planByID[account.AuthID] = string(account.PlanType)
+		}
+	}
+	var candidates []pluginapi.SchedulerAuthCandidate
+	if byProvider != nil {
+		candidates = byProvider["codex"]
+	}
+	for _, candidate := range candidates {
+		if planByID[candidate.ID] == "" && candidate.Attributes != nil {
+			planByID[candidate.ID] = strings.TrimSpace(candidate.Attributes["plan_type"])
+		}
+	}
+	model := firstCodexPreviewModel(cfg)
+	rows := router.RankCandidates(candidates, quota, "codex", model, now, cfg)
+	rows = router.ApplyFillFirstPins(rows, cfg.FillFirstPins(), func(authID string) string {
+		return planByID[authID]
+	})
+	rankByID := make(map[string]router.CandidateRank, len(rows))
+	for _, row := range rows {
+		rankByID[row.AuthID] = row
+	}
+
+	seen := make(map[string]struct{})
+	out := make([]CombinedAccountView, 0, len(liveView.Accounts)+len(rows))
+	for _, liveRow := range liveView.Accounts {
+		view := combinedRow(liveRow.AuthID, "codex", planByID[liveRow.AuthID], rankByID[liveRow.AuthID], quota[liveRow.AuthID], model, now)
+		view.Order = liveRow.Order
+		view.InUse = liveRow.InUse
+		view.Selected = liveRow.LastSelected && !liveRow.InUse
+		view.NextLive = liveRow.NextPick
+		view.Eligible = liveRow.Eligible
+		view.HostState = liveHostState(liveRow)
+		view.Role = combinedRole(view)
+		if view.Warning == "" {
+			view.Warning = combinedWarning(view.Pinned, liveRow.Reason, rankByID[liveRow.AuthID].Reason)
+		}
+		out = append(out, view)
+		seen[liveRow.AuthID] = struct{}{}
+	}
+	for _, row := range rows {
+		if _, ok := seen[row.AuthID]; ok {
+			continue
+		}
+		view := combinedRow(row.AuthID, "codex", planByID[row.AuthID], row, quota[row.AuthID], model, now)
+		view.Role = combinedRole(view)
+		out = append(out, view)
+	}
+	markFirstPriority(out)
+	return out
+}
+
+func firstCodexPreviewModel(cfg router.Config) string {
+	for _, preview := range cfg.PreviewModels() {
+		if strings.EqualFold(preview.Provider, "codex") && strings.TrimSpace(preview.Model) != "" {
+			return preview.Model
+		}
+	}
+	return "gpt-6.1-sol"
+}
+
+func combinedRow(authID, provider, planType string, rank router.CandidateRank, account router.QuotaAccount, model string, now time.Time) CombinedAccountView {
+	_, _, weeklyWindow, fiveHourWindow := quotaSummary(account, model, now)
+	fillFirst, _, assigned := router.FillFirstInteger(rank)
+	if !assigned {
+		fillFirst = rank.Priority
+	}
+	view := CombinedAccountView{
+		Label:          credentialLabel(authID, planType),
+		AuthID:         authID,
+		Provider:       provider,
+		FillFirst:      fillFirst,
+		Pinned:         rank.Pinned,
+		PlanType:       strings.ToLower(strings.TrimSpace(planType)),
+		WeeklyWindow:   weeklyWindow,
+		FiveHourWindow: fiveHourWindow,
+		HostState:      rank.Reason,
+		Eligible:       rank.Order > 0,
+	}
+	if inferred := inferPlanType(authID, planType); view.PlanType == "" {
+		view.PlanType = inferred
+	}
+	view.Warning = combinedWarning(view.Pinned, rank.Reason, "")
+	return view
+}
+
+func inferPlanType(authID, planType string) string {
+	if plan := strings.ToLower(strings.TrimSpace(planType)); plan != "" && plan != "unknown" {
+		return plan
+	}
+	stem := credentialStem(authID)
+	for _, plan := range []string{"team", "plus", "pro"} {
+		if planMatches(stem, "", plan) {
+			return plan
+		}
+	}
+	if strings.Contains(stem, "karl") || strings.Contains(stem, "alice") {
+		return "plus"
+	}
+	return ""
+}
+
+func liveHostState(row live.PoolRow) string {
+	switch {
+	case !row.Present:
+		return "missing"
+	case row.Disabled:
+		return "disabled"
+	case row.Unavailable:
+		return "unavailable"
+	case row.LiveLimit:
+		return "live limit"
+	case row.Cooling:
+		return "cooldown"
+	case row.FillFirstNext:
+		return "fill-first"
+	case row.NextPick:
+		return "live next"
+	case row.Eligible:
+		return "eligible"
+	default:
+		if row.Reason != "" {
+			return row.Reason
+		}
+		return "unknown"
+	}
+}
+
+func combinedRole(row CombinedAccountView) string {
+	switch {
+	case row.InUse:
+		return "in use"
+	case row.Selected:
+		return "selected"
+	case row.NextLive:
+		return "next Live"
+	default:
+		return ""
+	}
+}
+
+func combinedWarning(pinned bool, reasons ...string) string {
+	if !pinned {
+		return ""
+	}
+	joined := strings.ToLower(strings.Join(reasons, " "))
+	switch {
+	case strings.Contains(joined, "exhaust"):
+		return "Pinned; exhausted"
+	case strings.Contains(joined, "cooldown") || strings.Contains(joined, "cooling"):
+		return "Pinned; cooldown"
+	default:
+		return "Pinned"
+	}
+}
+
+func markFirstPriority(rows []CombinedAccountView) {
+	best := -1
+	bestValue := -1
+	for i, row := range rows {
+		if row.FillFirst > bestValue {
+			bestValue = row.FillFirst
+			best = i
+		}
+	}
+	if best >= 0 && bestValue > 0 {
+		rows[best].FirstPriority = true
+	}
 }
 
 func (h *Handler) liveView(config live.Config, byProvider map[string][]pluginapi.SchedulerAuthCandidate) LiveView {
@@ -670,17 +929,43 @@ func (h *Handler) probeCounts() (readings, outcomes, succeeded, failed int) {
 	return readings, outcomes, succeeded, failed
 }
 
-func (h *Handler) statusPage(ctx context.Context) pluginapi.ManagementResponse {
+func (h *Handler) statusPage(ctx context.Context, embed bool) pluginapi.ManagementResponse {
 	payload, errMarshal := json.Marshal(h.statusView(ctx))
 	if errMarshal != nil {
 		payload = []byte(`null`)
 	}
 	html := strings.Replace(StatusHTML, "__EXPIRING_FIRST_BOOTSTRAP_JSON__", string(payload), 1)
+	if embed {
+		html = strings.Replace(html, "<body>", `<body class="embed">`, 1)
+	}
 	return pluginapi.ManagementResponse{
 		StatusCode: http.StatusOK,
 		Headers:    http.Header{"Content-Type": []string{"text/html; charset=utf-8"}, "Cache-Control": []string{"no-store"}},
 		Body:       []byte(html),
 	}
+}
+
+func (h *Handler) saveFillFirstPins(ctx context.Context, body []byte) pluginapi.ManagementResponse {
+	var payload struct {
+		Pins []router.FillFirstPin `json:"fill_first_pins"`
+	}
+	if len(bytesTrimSpace(body)) > 0 {
+		if errUnmarshal := json.Unmarshal(body, &payload); errUnmarshal != nil {
+			return jsonResponse(http.StatusBadRequest, map[string]string{"error": "invalid fill_first_pins"})
+		}
+	}
+	pins, errPins := router.ParseFillFirstPins(payload.Pins)
+	if errPins != nil {
+		return jsonResponse(http.StatusBadRequest, map[string]string{"error": errPins.Error()})
+	}
+	if errSave := h.sources.SetFillFirstPins(pins); errSave != nil {
+		return jsonResponse(http.StatusBadGateway, map[string]string{"error": errSave.Error()})
+	}
+	return jsonResponse(http.StatusOK, h.statusView(ctx))
+}
+
+func bytesTrimSpace(raw []byte) []byte {
+	return []byte(strings.TrimSpace(string(raw)))
 }
 
 func (h *Handler) refresh(ctx context.Context) pluginapi.ManagementResponse {

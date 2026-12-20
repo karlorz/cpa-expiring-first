@@ -262,6 +262,12 @@ func (w *Worker) applyPriorityWrites(ctx context.Context, client *host.Client, s
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
+	planByID := make(map[string]string)
+	for _, account := range snapshot.Accounts {
+		if account.PlanType != "" && account.PlanType != reading.PlanTypeUnknown {
+			planByID[account.AuthID] = string(account.PlanType)
+		}
+	}
 	byProvider := make(map[string][]pluginapi.SchedulerAuthCandidate)
 	fileByID := make(map[string]host.AuthFile, len(files))
 	for _, file := range files {
@@ -288,6 +294,9 @@ func (w *Worker) applyPriorityWrites(ctx context.Context, client *host.Client, s
 			model = "gemini"
 		}
 		rows := router.RankCandidates(candidates, quota, provider, model, now, cfg)
+		rows = router.ApplyFillFirstPins(rows, cfg.FillFirstPins(), func(authID string) string {
+			return planByID[authID]
+		})
 		for _, write := range router.AssignPriorityWrites(rows) {
 			file, okFile := fileByID[write.AuthID]
 			if !okFile {

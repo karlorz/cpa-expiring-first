@@ -341,7 +341,18 @@ func AssignPriorityWrites(rows []CandidateRank) []PriorityWrite {
 	return writes
 }
 
+// FillFirstInteger is the integer write_priorities persists for a ranked row.
+func FillFirstInteger(row CandidateRank) (int, string, bool) {
+	return fillFirstPriority(row)
+}
+
 func fillFirstPriority(row CandidateRank) (int, string, bool) {
+	if row.Pinned {
+		return row.FillFirst, "pinned fill-first priority", true
+	}
+	if row.FillFirst > 0 {
+		return row.FillFirst, "weekly-soonest fill-first priority", true
+	}
 	if row.Order > 0 {
 		to := FillFirstPriorityBase - (row.Order - 1)
 		if to < 1 {
@@ -369,6 +380,10 @@ type CandidateRank struct {
 	Unused bool
 	// UnusedFirst reports that unused accounts of this provider rank before used ones.
 	UnusedFirst bool
+	// Pinned reports that fill_first_pins assigned this row's integer.
+	Pinned bool
+	// FillFirst is the integer write_priorities should persist after pins are applied.
+	FillFirst int
 }
 
 func quotaCandidateRank(candidate pluginapi.SchedulerAuthCandidate, quota Quota, model string, now time.Time, maxAge time.Duration, reserve float64) (time.Time, string) {

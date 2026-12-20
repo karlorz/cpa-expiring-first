@@ -177,6 +177,53 @@ func TestParseConfigCodexWindowStart(t *testing.T) {
 	}
 }
 
+func TestParseConfigFillFirstPins(t *testing.T) {
+	raw := "fill_first_pins:\n" +
+		"  - {kind: plan, id: Team}\n" +
+		"  - {kind: auth, id: alice.json}\n" +
+		"  - {kind: PLAN, id: team}\n" +
+		"  - {kind: auth, id: alice.json}\n"
+	cfg, err := ParseConfig([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := cfg.FillFirstPins()
+	if len(got) != 2 || got[0] != (FillFirstPin{Kind: FillFirstPinKindPlan, ID: "team"}) || got[1].ID != "alice.json" {
+		t.Fatalf("FillFirstPins() = %+v, want plan team then auth alice.json", got)
+	}
+	got[0].ID = "mutated"
+	if cfg.FillFirstPins()[0].ID != "team" {
+		t.Fatal("FillFirstPins() exposed the internal slice")
+	}
+	updated := cfg.WithFillFirstPins([]FillFirstPin{{Kind: FillFirstPinKindAuth, ID: "team.json"}})
+	if len(cfg.FillFirstPins()) != 2 {
+		t.Fatal("WithFillFirstPins mutated the original config")
+	}
+	if len(updated.FillFirstPins()) != 1 || updated.FillFirstPins()[0].ID != "team.json" {
+		t.Fatalf("WithFillFirstPins = %+v", updated.FillFirstPins())
+	}
+
+	empty, errEmpty := ParseConfig([]byte("enabled: true\n"))
+	if errEmpty != nil {
+		t.Fatal(errEmpty)
+	}
+	if pins := empty.FillFirstPins(); pins != nil {
+		t.Fatalf("empty fill_first_pins = %+v, want nil", pins)
+	}
+}
+
+func TestParseConfigRejectsInvalidFillFirstPins(t *testing.T) {
+	for _, raw := range []string{
+		"fill_first_pins:\n  - {kind: route, id: team}\n",
+		"fill_first_pins:\n  - {kind: plan}\n",
+		"fill_first_pins:\n  - {kind: auth, id: '  '}\n",
+	} {
+		if _, err := ParseConfig([]byte(raw)); err == nil {
+			t.Errorf("ParseConfig(%q) succeeded, want error", raw)
+		}
+	}
+}
+
 func TestParseConfigProbeAntigravityClaudeGPT(t *testing.T) {
 	cfg, err := ParseConfig([]byte("probe_antigravity_claude_gpt: true\n"))
 	if err != nil {
