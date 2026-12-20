@@ -1,3 +1,7 @@
+## v0.3.26
+
+- Mobile account cards no longer abort when weekly/five-hour windows are empty.
+
 ## v0.3.25
 
 - Mobile combined list uses stacked account cards. Other Details tables keep a horizontal scroll instead of letter-stacked headers. Live Voice docs fold under a summary.

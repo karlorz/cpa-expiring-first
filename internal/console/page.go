@@ -273,7 +273,8 @@ const StatusHTML = `<!doctype html>
     card.appendChild(state);
     card.appendChild(usageCell(account.weekly_window, '—', true, 'Text weekly'));
     card.appendChild(usageCell(account.five_hour_window, '—', true, 'Text 5-hour'));
-    card.appendChild(pinControls(account, data));
+    var pins = pinControls(account, data);
+    if (pins instanceof Node) { card.appendChild(pins); }
     return card;
   }
 
@@ -301,7 +302,9 @@ const StatusHTML = `<!doctype html>
 
   function usageCell(window, fallback, withReset) {
     if (!window || (window.remaining_percent == null && window.used_percent == null)) {
-      return fallback || '—';
+      var empty = el('div', 'muted');
+      empty.textContent = fallback || '—';
+      return empty;
     }
     var left = window.remaining_percent;
     if (left == null) { left = 100 - window.used_percent; }
