@@ -211,11 +211,13 @@ func TestPageKeepsKeyInMemoryOnly(t *testing.T) {
 // lets a long label widen the document.
 func TestPageIsResponsive(t *testing.T) {
 	for _, want := range []string{
-		"overflow-x: hidden",
+		"overflow-x: auto",
 		".table-wrap { width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }",
 		"overflow-wrap: anywhere",
 		"word-break: break-word",
-		"text-overflow: ellipsis",
+		"-webkit-line-clamp: 2",
+		"data-label",
+		"td.pins",
 		"function accountNameCell",
 		"Live order",
 		"Text fill-first #",

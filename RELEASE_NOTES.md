@@ -1,3 +1,7 @@
+## v0.3.28
+
+- Stop cropping Pin to "Pi n". Filenames wrap two lines. Details tables stack as labelled rows under 720px instead of letter-stacked headers.
+
 ## v0.3.27
 
 - Put the management key on the Accounts card so Pin works with Details collapsed. Pin/probe read the field on click, including password-manager fills.

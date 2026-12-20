@@ -29,7 +29,7 @@ const StatusHTML = `<!doctype html>
     }
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { max-width: 100%; overflow-x: hidden; }
+  html, body { max-width: 100%; overflow-x: auto; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     background: var(--bg); color: var(--text); line-height: 1.5; padding: 1.5rem; }
   .container { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.25rem; }
@@ -52,13 +52,17 @@ const StatusHTML = `<!doctype html>
   .account-card .usage { min-width: 0; }
   details.docs { margin-top: 0.5rem; }
   details.docs > summary { cursor: pointer; color: var(--text-muted); font-size: 0.85rem; font-weight: 600; }
-  th, td { text-align: left; padding: 0.45rem 0.5rem; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }
-  .file-cell, .ff-cell { display: flex; flex-direction: column; min-width: 0; max-width: 18rem; }
+  th, td { text-align: left; padding: 0.45rem 0.5rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { white-space: nowrap; }
+  td.pins { min-width: 5.5rem; white-space: nowrap; }
+  .file-cell, .ff-cell { display: flex; flex-direction: column; min-width: 0; max-width: 22rem; }
   .ff-cell { max-width: 7rem; }
   .file-name {
-    display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    overflow-wrap: normal; word-break: keep-all; font-family: var(--mono); font-size: 0.8rem;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    overflow: hidden; overflow-wrap: anywhere; word-break: break-word;
+    font-family: var(--mono); font-size: 0.8rem; white-space: normal;
   }
+  button.small { white-space: nowrap; }
   th { color: var(--text-muted); font-weight: 600; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; }
   tr:last-child td { border-bottom: none; }
   code { font-family: var(--mono); font-size: 0.8rem; overflow-wrap: anywhere; }
@@ -89,7 +93,7 @@ const StatusHTML = `<!doctype html>
   .banner.warn { background: var(--warning-bg); color: var(--warning); border-color: var(--warning); }
   .banner.ok { background: var(--success-bg); color: var(--success); border-color: var(--success); }
   details.details > summary { cursor: pointer; font-weight: 600; margin-bottom: 0.6rem; }
-  .row-actions { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+  .row-actions { display: flex; flex-wrap: nowrap; gap: 0.25rem; }
   body.embed .details, body.embed .mgmt { display: none !important; }
   body.embed { padding: 0.75rem; }
   @media (max-width: 720px) {
@@ -98,6 +102,14 @@ const StatusHTML = `<!doctype html>
     .grid { grid-template-columns: 1fr 1fr; }
     #combined-accounts .table-wrap { display: none; }
     .account-cards { display: grid; gap: 0.75rem; }
+    .account-card .file-name { -webkit-line-clamp: unset; display: block; overflow: visible; }
+    .table-wrap table { min-width: 0; width: 100%; }
+    .table-wrap thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    .table-wrap tbody tr { display: block; padding: 0.7rem 0; border-bottom: 1px solid var(--border); }
+    .table-wrap td { display: grid; grid-template-columns: 7.5rem 1fr; gap: 0.35rem; border: 0; padding: 0.2rem 0; white-space: normal; min-width: 0; }
+    .table-wrap td::before { content: attr(data-label); font-size: 0.7rem; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: var(--text-muted); }
+    .table-wrap td.pins { min-width: 0; }
+    .row-actions { flex-wrap: wrap; }
   }
 </style>
 </head>
@@ -224,8 +236,11 @@ const StatusHTML = `<!doctype html>
     var body = el('tbody');
     rows.forEach(function (cells) {
       var row = el('tr');
-      cells.forEach(function (cell) {
+      cells.forEach(function (cell, index) {
         var td = el('td');
+        var label = headers[index] || '';
+        td.setAttribute('data-label', label);
+        if (/^pins$/i.test(label)) { td.className = 'pins'; }
         if (cell instanceof Node) { td.appendChild(cell); } else { td.textContent = cell === undefined || cell === null ? '—' : String(cell); }
         row.appendChild(td);
       });
@@ -313,12 +328,11 @@ const StatusHTML = `<!doctype html>
     left = Math.max(0, Math.min(100, left));
     var box = el('div', 'usage');
     if (arguments.length > 3 && arguments[3]) { box.appendChild(el('div', 'muted', arguments[3])); }
-    box.appendChild(el('code', null, (100 - left).toFixed(0) + '% used / ' + left.toFixed(0) + '% left'));
+    var reset = withReset ? resetText(window) : '';
+    var line = (100 - left).toFixed(0) + '% used / ' + left.toFixed(0) + '% left';
+    if (reset && reset !== '—') { line += ' · ' + reset; }
+    box.appendChild(el('code', null, line));
     box.appendChild(remainingBar(left));
-    if (withReset) {
-      var reset = resetText(window);
-      if (reset && reset !== '—') { box.appendChild(el('div', 'muted', reset)); }
-    }
     return box;
   }
 
