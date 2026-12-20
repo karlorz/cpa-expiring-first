@@ -227,6 +227,8 @@ func TestPageIsResponsive(t *testing.T) {
 		"max-width: 720px",
 		"How Live Voice scheduling works",
 		"empty.textContent",
+		"needed to pin or probe",
+		"readManagementKey",
 	} {
 		if !strings.Contains(StatusHTML, want) {
 			t.Errorf("page is missing responsive rule %q", want)

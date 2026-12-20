@@ -1,3 +1,7 @@
+## v0.3.27
+
+- Put the management key on the Accounts card so Pin works with Details collapsed. Pin/probe read the field on click, including password-manager fills.
+
 ## v0.3.26
 
 - Mobile account cards no longer abort when weekly/five-hour windows are empty.

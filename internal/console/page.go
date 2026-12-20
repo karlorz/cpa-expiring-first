@@ -118,6 +118,10 @@ const StatusHTML = `<!doctype html>
     <p class="muted">Two queues on one list. <strong>Live order</strong> is the configured voice allowlist preference. <strong>Next Live</strong> is the first eligible Live account, which can skip an unavailable Live order #1. <strong>Text fill-first #</strong> is Codex text routing (weekly-soonest; #1 is priority 100). Text priority 0 is an explicit exhausted rank, not a missing value. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
     <div class="grid" id="header-chips"></div>
     <div class="toolbar mgmt" id="plan-chips" style="margin-top:0.75rem"></div>
+    <div class="toolbar mgmt" style="margin-top:0.5rem">
+      <label class="muted" for="management-key">Management key</label>
+      <input id="management-key" type="password" autocomplete="off" spellcheck="false" placeholder="needed to pin or probe">
+    </div>
     <div id="combined-accounts" style="margin-top:0.75rem"></div>
   </section>
 
@@ -125,10 +129,8 @@ const StatusHTML = `<!doctype html>
     <summary>Details</summary>
     <section class="mgmt" id="probe-card">
       <h2>Probe controls</h2>
-      <p class="muted">Reloading the page and the automatic refresh both read the cached snapshot; neither starts a probe. Running a probe needs the host management key, which stays in this page's memory only.</p>
+      <p class="muted">Reloading the page and the automatic refresh both read the cached snapshot; neither starts a probe. Probe now uses the management key from the Accounts card. The key stays in this page's memory only.</p>
       <div class="toolbar" style="margin-top:0.6rem">
-        <label class="muted" for="management-key">Management key</label>
-        <input id="management-key" type="password" autocomplete="off" spellcheck="false" placeholder="host management key">
         <button id="probe-now" type="button">Probe now</button>
         <button id="reload-data" class="secondary" type="button">Refresh display</button>
         <button id="forget-key" class="secondary" type="button">Forget key</button>
@@ -385,10 +387,18 @@ const StatusHTML = `<!doctype html>
     return button;
   }
 
+  function readManagementKey() {
+    var field = document.getElementById('management-key');
+    if (field && field.value) { managementKey = field.value; }
+    return managementKey;
+  }
+
   function savePins(pins, note) {
     if (inFlight) { return; }
-    if (!managementKey) {
-      setBanner('error', 'Enter the host management key to save fill-first pins. The key stays in this page only.');
+    if (!readManagementKey()) {
+      var field = document.getElementById('management-key');
+      if (field) { field.focus(); }
+      setBanner('error', 'Enter the host management key next to the pin buttons. The key stays in this page only.');
       return;
     }
     inFlight = true;
@@ -702,8 +712,10 @@ const StatusHTML = `<!doctype html>
 
   function probeNow() {
     if (inFlight) { return; }
-    if (!managementKey) {
-      setBanner('error', 'Enter the host management key to run a probe. The key stays in this page only.');
+    if (!readManagementKey()) {
+      var field = document.getElementById('management-key');
+      if (field) { field.focus(); }
+      setBanner('error', 'Enter the host management key next to the pin buttons. The key stays in this page only.');
       return;
     }
     inFlight = true;
@@ -736,6 +748,9 @@ const StatusHTML = `<!doctype html>
   }
 
   document.getElementById('management-key').addEventListener('input', function (event) {
+    managementKey = event.target.value;
+  });
+  document.getElementById('management-key').addEventListener('change', function (event) {
     managementKey = event.target.value;
   });
   document.getElementById('probe-now').addEventListener('click', probeNow);
