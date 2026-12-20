@@ -1,3 +1,8 @@
+## v0.3.19
+
+- Compact Accounts console: Live order, selected, first fill-first, and weekly/five-hour bars on one Codex list. Fold probe, sticky pins, audit, and per-model reprints. Add `?embed=1` and `/embed`.
+- `fill_first_pins` pin Team/Plus plans or exact credentials to fill-first 100, 99, … without changing `live_auth_ids`. Pinned exhausted accounts keep their integer.
+
 ## v0.3.18
 
 - Schedule outcome weekly and five-hour cells use the same usage bar as Other quota readings (`% used / % left` plus remaining bar and reset).
