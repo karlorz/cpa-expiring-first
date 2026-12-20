@@ -255,6 +255,7 @@ func configure(raw []byte) error {
 	probeWorker.Configure(cfg)
 	probeWorker.SetLog(logWarn)
 	probeWorker.Start(hostCallbacks{})
+	attachFillFirstPinsFile(router.ResolveFillFirstPinsFile(cfg))
 	return nil
 }
 
@@ -377,6 +378,10 @@ var (
 	pinsFileMu sync.Mutex
 	// pinsFilePath is the pins file currently attached to the scheduler; "" when none.
 	pinsFilePath string
+
+	fillFirstPinsMu sync.Mutex
+	// fillFirstPinsPath is where operator fill-first pins are saved; "" means memory only.
+	fillFirstPinsPath string
 )
 
 // attachPinsFile restores pins from path and saves every later change there. It does nothing
@@ -405,6 +410,28 @@ func attachPinsFile(path string) {
 			logWarn(fmt.Sprintf("expiring-first: saving pins failed: %v", errSave))
 		}
 	})
+}
+
+// attachFillFirstPinsFile restores operator fill-first pins from path after every configure.
+// Host rearrange reloads empty YAML, so the file is the source of truth once a pin has been saved.
+func attachFillFirstPinsFile(path string) {
+	fillFirstPinsMu.Lock()
+	fillFirstPinsPath = path
+	fillFirstPinsMu.Unlock()
+	if path == "" {
+		return
+	}
+	pins, errLoad := router.LoadFillFirstPins(path)
+	if errLoad != nil {
+		logWarn(fmt.Sprintf("expiring-first: ignoring saved fill-first pins: %v", errLoad))
+		return
+	}
+	if pins == nil {
+		return
+	}
+	cfg := scheduler.Configuration().WithFillFirstPins(pins)
+	scheduler.Configure(cfg)
+	probeWorker.Configure(cfg)
 }
 
 // logWarn is best effort: a failed host log call must not affect routing.
@@ -724,6 +751,7 @@ func configFields() []pluginapi.ConfigField {
 		{Name: "live_access_log", Type: pluginapi.ConfigFieldTypeString, Description: "Absolute gin access-log path. A POST /v1/realtime/calls 429 after the last Live pick is remembered for 1h when Codex did not give resets_at. Default empty: do not scan logs."},
 		{Name: "fail_closed", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Reject a Live request when no configured live_auth_ids credential is available. Default true. Does not apply to the default available-Codex pool."},
 		{Name: "fill_first_pins", Type: pluginapi.ConfigFieldTypeArray, Description: "Ordered fill-first pins as {kind: plan|auth, id} objects. Pinned credentials take priority 100, 99, … even when weekly-soonest would write 0. Unpinned accounts keep automatic weekly-soonest below the pinned set. Empty: today's weekly-soonest integers. Does not change live_auth_ids."},
+		{Name: "fill_first_pins_file", Type: pluginapi.ConfigFieldTypeString, Description: "Absolute JSON path that keeps fill_first_pins across rearrange and restart. Default: next to live_state_file or pins_file, otherwise expiring-first-fill-first-pins.json in the process working directory."},
 	}
 }
 
@@ -929,6 +957,22 @@ func (consoleSources) SetFillFirstPins(pins []router.FillFirstPin) error {
 	cfg := scheduler.Configuration().WithFillFirstPins(pins)
 	scheduler.Configure(cfg)
 	probeWorker.Configure(cfg)
+	fillFirstPinsMu.Lock()
+	path := fillFirstPinsPath
+	fillFirstPinsMu.Unlock()
+	if path == "" {
+		path = router.ResolveFillFirstPinsFile(cfg)
+		fillFirstPinsMu.Lock()
+		fillFirstPinsPath = path
+		fillFirstPinsMu.Unlock()
+	}
+	if path == "" {
+		return nil
+	}
+	if errSave := router.SaveFillFirstPins(path, pins); errSave != nil {
+		logWarn(fmt.Sprintf("expiring-first: saving fill-first pins failed: %v", errSave))
+		return errSave
+	}
 	return nil
 }
 

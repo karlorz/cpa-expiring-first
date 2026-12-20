@@ -70,6 +70,8 @@ type Config struct {
 	previewModels []PreviewModel
 	// fillFirstPins is the operator pin list applied after weekly-soonest ranking.
 	fillFirstPins []FillFirstPin
+	// fillFirstPinsFile is an absolute path that keeps operator fill-first pins across reloads.
+	fillFirstPinsFile string
 	// probeAntigravityClaudeGPT probes Antigravity Claude/GPT/OpenAI quota. Default is off.
 	probeAntigravityClaudeGPT bool
 	// writePriorities writes weekly-soonest order into credential priority after each probe.
@@ -227,6 +229,11 @@ func (c Config) FillFirstPins() []FillFirstPin {
 	return cloneFillFirstPins(c.fillFirstPins)
 }
 
+// FillFirstPinsFile reports where operator fill-first pins are saved, or "" when unset.
+func (c Config) FillFirstPinsFile() string {
+	return c.fillFirstPinsFile
+}
+
 // WithFillFirstPins returns a copy with pins replaced. It does not change live_auth_ids.
 func (c Config) WithFillFirstPins(pins []FillFirstPin) Config {
 	c.fillFirstPins = cloneFillFirstPins(pins)
@@ -293,6 +300,7 @@ type rawConfig struct {
 	CodexWindowStartJitter    string         `yaml:"codex_window_start_jitter"`
 	CodexWindowStartModel     string         `yaml:"codex_window_start_model"`
 	FillFirstPins             []FillFirstPin `yaml:"fill_first_pins"`
+	FillFirstPinsFile         string         `yaml:"fill_first_pins_file"`
 }
 
 // ParseConfig decodes the plugins.configs.expiring-first YAML block. Unknown keys such as
@@ -326,6 +334,9 @@ func ParseConfig(raw []byte) (Config, error) {
 		return Config{}, errPath
 	}
 	if cfg.liveAccessLog, errPath = parsePath("live_access_log", parsed.LiveAccessLog); errPath != nil {
+		return Config{}, errPath
+	}
+	if cfg.fillFirstPinsFile, errPath = parsePath("fill_first_pins_file", parsed.FillFirstPinsFile); errPath != nil {
 		return Config{}, errPath
 	}
 

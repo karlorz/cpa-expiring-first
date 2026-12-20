@@ -217,7 +217,7 @@ func TestConfigFieldsDeclarePluginDefaults(t *testing.T) {
 	for _, name := range []string{
 		"providers", "quota_file", "max_age", "reserve_percent", "clear_stale_cooldowns",
 		"switch_after", "pins_file", "probe_interval", "preview_models",
-		"probe_antigravity_claude_gpt", "write_priorities", "prefer_used", "prefer_unused_codex", "codex_window_start_ping", "codex_window_start_after", "codex_window_start_jitter", "codex_window_start_model", "live_auth_ids", "live_state_file", "live_access_log", "fail_closed", "fill_first_pins",
+		"probe_antigravity_claude_gpt", "write_priorities", "prefer_used", "prefer_unused_codex", "codex_window_start_ping", "codex_window_start_after", "codex_window_start_jitter", "codex_window_start_model", "live_auth_ids", "live_state_file", "live_access_log", "fail_closed", "fill_first_pins", "fill_first_pins_file",
 	} {
 		field, ok := got[name]
 		if !ok || field.Description == "" {

@@ -1,3 +1,7 @@
+## v0.3.29
+
+- Persist operator fill-first pins to JSON so they survive rearrange and restart. Default file is next to live_state_file, else expiring-first-fill-first-pins.json in the process working directory.
+
 ## v0.3.28
 
 - Stop cropping Pin to "Pi n". Filenames wrap two lines. Details tables stack as labelled rows under 720px instead of letter-stacked headers.

@@ -87,8 +87,8 @@ type Sources interface {
 	LiveStats() live.Stats
 	// Refresh runs one probe cycle.
 	Refresh(ctx context.Context) error
-	// SetFillFirstPins replaces the in-memory fill_first_pins list. write_priorities applies
-	// it on the next probe. It does not change live_auth_ids.
+	// SetFillFirstPins replaces fill_first_pins, saves them to fill_first_pins_file, and
+	// applies integers on the next probe. It does not change live_auth_ids.
 	SetFillFirstPins(pins []router.FillFirstPin) error
 	// Enabled reports that the plugin is loaded and its routes are registered. It is not proof
 	// that the host routed traffic here, so the page must not present it as active serving.
