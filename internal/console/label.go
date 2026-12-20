@@ -1,6 +1,8 @@
 package console
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -53,6 +55,25 @@ func planMatches(stem, planType, planID string) bool {
 		return true
 	}
 	return stem == planID || strings.HasSuffix(stem, "-"+planID) || strings.HasSuffix(stem, "_"+planID)
+}
+
+func identitySuffix(authID string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(authID)))
+	return hex.EncodeToString(sum[:2])
+}
+
+func applyIdentitySuffixes(rows []CombinedAccountView) {
+	counts := make(map[string]int, len(rows))
+	for _, row := range rows {
+		counts[row.Label]++
+	}
+	for i := range rows {
+		if counts[rows[i].Label] < 2 {
+			continue
+		}
+		rows[i].IdentitySuffix = identitySuffix(rows[i].AuthID)
+		rows[i].Label = rows[i].Label + " · " + rows[i].IdentitySuffix
+	}
 }
 
 func credentialStem(authID string) string {

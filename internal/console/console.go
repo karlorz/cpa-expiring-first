@@ -275,24 +275,27 @@ type RankingView struct {
 
 // CombinedAccountView is one row of the compact Codex/Live account list.
 type CombinedAccountView struct {
-	Order          int              `json:"order"`
-	Label          string           `json:"label"`
-	AuthID         string           `json:"auth_id"`
-	Provider       string           `json:"provider"`
-	Role           string           `json:"role"`
-	FillFirst      int              `json:"fill_first"`
-	FillFirstOrder int              `json:"fill_first_order"`
-	FirstPriority  bool             `json:"first_priority"`
-	Pinned         bool             `json:"pinned"`
-	HostState      string           `json:"host_state"`
-	Warning        string           `json:"warning,omitempty"`
-	PlanType       string           `json:"plan_type,omitempty"`
-	WeeklyWindow   *QuotaWindowView `json:"weekly_window,omitempty"`
-	FiveHourWindow *QuotaWindowView `json:"five_hour_window,omitempty"`
-	NextLive       bool             `json:"next_live"`
-	InUse          bool             `json:"in_use"`
-	Selected       bool             `json:"selected"`
-	Eligible       bool             `json:"eligible"`
+	Order             int              `json:"order"`
+	Label             string           `json:"label"`
+	AuthID            string           `json:"auth_id"`
+	Provider          string           `json:"provider"`
+	Role              string           `json:"role"`
+	FillFirst         int              `json:"fill_first"`
+	FillFirstAssigned bool             `json:"fill_first_assigned"`
+	FillFirstOrder    int              `json:"fill_first_order"`
+	FirstPriority     bool             `json:"first_priority"`
+	Pinned            bool             `json:"pinned"`
+	Scope             string           `json:"scope,omitempty"`
+	IdentitySuffix    string           `json:"identity_suffix,omitempty"`
+	HostState         string           `json:"host_state"`
+	Warning           string           `json:"warning,omitempty"`
+	PlanType          string           `json:"plan_type,omitempty"`
+	WeeklyWindow      *QuotaWindowView `json:"weekly_window,omitempty"`
+	FiveHourWindow    *QuotaWindowView `json:"five_hour_window,omitempty"`
+	NextLive          bool             `json:"next_live"`
+	InUse             bool             `json:"in_use"`
+	Selected          bool             `json:"selected"`
+	Eligible          bool             `json:"eligible"`
 }
 
 // PickCountView is the JSON shape of one provider's pick counters.
@@ -332,13 +335,14 @@ type StatusView struct {
 	PicksRanked  int64     `json:"picks_ranked"`
 	GeneratedAt  time.Time `json:"generated_at"`
 	// Compact combined-form chips and the single Codex/Live account list.
-	SelectedLabel      string                `json:"selected_label,omitempty"`
-	FirstPriorityLabel string                `json:"first_priority_label,omitempty"`
-	NextLiveLabel      string                `json:"next_live_label,omitempty"`
-	Idle               bool                  `json:"idle"`
-	FailClosed         bool                  `json:"fail_closed"`
-	CombinedAccounts   []CombinedAccountView `json:"combined_accounts"`
-	FillFirstPins      []router.FillFirstPin `json:"fill_first_pins,omitempty"`
+	SelectedLabel        string                `json:"selected_label,omitempty"`
+	FirstPriorityLabel   string                `json:"first_priority_label,omitempty"`
+	FirstPriorityWarning string                `json:"first_priority_warning,omitempty"`
+	NextLiveLabel        string                `json:"next_live_label,omitempty"`
+	Idle                 bool                  `json:"idle"`
+	FailClosed           bool                  `json:"fail_closed"`
+	CombinedAccounts     []CombinedAccountView `json:"combined_accounts"`
+	FillFirstPins        []router.FillFirstPin `json:"fill_first_pins,omitempty"`
 }
 
 // LiveView is Codex Live/Realtime pool usage and fill-first scheduling. Weekly and five-hour
@@ -674,6 +678,12 @@ func (h *Handler) statusView(ctx context.Context) StatusView {
 		FirstPriorityLabel: chipLabel(combined, func(row CombinedAccountView) bool { return row.FirstPriority }),
 		NextLiveLabel:      chipLabel(combined, func(row CombinedAccountView) bool { return row.NextLive }),
 	}
+	for _, row := range combined {
+		if row.FirstPriority {
+			view.FirstPriorityWarning = row.Warning
+			break
+		}
+	}
 	for _, count := range counts {
 		view.PicksHandled += count.Handled
 		view.PicksRanked += count.Ranked
@@ -729,6 +739,7 @@ func (h *Handler) combinedAccounts(byProvider map[string][]pluginapi.SchedulerAu
 		view.NextLive = liveRow.NextPick
 		view.Eligible = liveRow.Eligible
 		view.HostState = liveHostState(liveRow)
+		view.Scope = "Live"
 		view.Role = combinedRole(view)
 		if view.Warning == "" {
 			view.Warning = combinedWarning(view.Pinned, liveRow.Reason, rankByID[liveRow.AuthID].Reason)
@@ -741,13 +752,13 @@ func (h *Handler) combinedAccounts(byProvider map[string][]pluginapi.SchedulerAu
 			continue
 		}
 		view := combinedRow(row.AuthID, "codex", planByID[row.AuthID], row, quota[row.AuthID], model, now)
-		if view.HostState == "" {
-			view.HostState = "not Live"
-		}
+		view.Scope = "Text only"
+		view.HostState = "Text only"
 		view.Role = combinedRole(view)
 		out = append(out, view)
 	}
 	markFirstPriority(out)
+	applyIdentitySuffixes(out)
 	return out
 }
 
@@ -763,21 +774,22 @@ func firstCodexPreviewModel(cfg router.Config) string {
 func combinedRow(authID, provider, planType string, rank router.CandidateRank, account router.QuotaAccount, model string, now time.Time) CombinedAccountView {
 	_, _, weeklyWindow, fiveHourWindow := quotaSummary(account, model, now)
 	fillFirst, _, assigned := router.FillFirstInteger(rank)
-	if !assigned {
-		fillFirst = rank.Priority
+	if !assigned && fiveHourWindow != nil && fiveHourWindow.UsedPercent >= 100 {
+		fillFirst, assigned = 0, true
 	}
 	view := CombinedAccountView{
-		Label:          credentialLabel(authID, planType),
-		AuthID:         authID,
-		Provider:       provider,
-		FillFirst:      fillFirst,
-		FillFirstOrder: fillFirstRank(fillFirst),
-		Pinned:         rank.Pinned,
-		PlanType:       strings.ToLower(strings.TrimSpace(planType)),
-		WeeklyWindow:   weeklyWindow,
-		FiveHourWindow: fiveHourWindow,
-		HostState:      rank.Reason,
-		Eligible:       rank.Order > 0,
+		Label:             credentialLabel(authID, planType),
+		AuthID:            authID,
+		Provider:          provider,
+		FillFirst:         fillFirst,
+		FillFirstAssigned: assigned,
+		FillFirstOrder:    fillFirstRank(fillFirst),
+		Pinned:            rank.Pinned,
+		PlanType:          strings.ToLower(strings.TrimSpace(planType)),
+		WeeklyWindow:      weeklyWindow,
+		FiveHourWindow:    fiveHourWindow,
+		HostState:         rank.Reason,
+		Eligible:          rank.Order > 0,
 	}
 	if inferred := inferPlanType(authID, planType); view.PlanType == "" {
 		view.PlanType = inferred
@@ -843,6 +855,8 @@ func combinedRole(row CombinedAccountView) string {
 		return "selected"
 	case row.NextLive:
 		return "next Live"
+	case row.Order == 0:
+		return "Text only"
 	default:
 		return ""
 	}

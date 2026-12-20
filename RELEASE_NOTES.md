@@ -1,3 +1,7 @@
+## v0.3.24
+
+- Headers: Last used Live, Text fill-first #1, Next Live. Columns: Live order and Text fill-first #. Show text priority 0 as an explicit rank. Text-only Codex accounts stay visible. Duplicate Team/Plus labels get a privacy-safe suffix. Weekly/five-hour bars stay labelled as text quota.
+
 ## v0.3.23
 
 - Combined table shows Live # and Fill-first # side by side. Extra Codex accounts not on the Live allowlist are marked not Live.

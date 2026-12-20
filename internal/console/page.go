@@ -45,7 +45,8 @@ const StatusHTML = `<!doctype html>
   .table-wrap { width: 100%; max-width: 100%; overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
   th, td { text-align: left; padding: 0.45rem 0.5rem; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }
-  .file-cell { display: flex; flex-direction: column; min-width: 0; max-width: 18rem; }
+  .file-cell, .ff-cell { display: flex; flex-direction: column; min-width: 0; max-width: 18rem; }
+  .ff-cell { max-width: 7rem; }
   .file-name {
     display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     overflow-wrap: normal; word-break: keep-all; font-family: var(--mono); font-size: 0.8rem;
@@ -103,7 +104,7 @@ const StatusHTML = `<!doctype html>
 
   <section class="card">
     <h2>Accounts</h2>
-    <p class="muted">Two queues on one list. <strong>Live #</strong> is the voice allowlist. <strong>Fill-first #</strong> is Codex text routing (weekly-soonest; #1 is 100). They can differ: a Live account with an exhausted five-hour window is 0, while another Codex account can be fill-first #1. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
+    <p class="muted">Two queues on one list. <strong>Live order</strong> is the configured voice allowlist preference. <strong>Next Live</strong> is the first eligible Live account, which can skip an unavailable Live order #1. <strong>Text fill-first #</strong> is Codex text routing (weekly-soonest; #1 is priority 100). Text priority 0 is an explicit exhausted rank, not a missing value. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
     <div class="grid" id="header-chips"></div>
     <div class="toolbar mgmt" id="plan-chips" style="margin-top:0.75rem"></div>
     <div id="combined-accounts" style="margin-top:0.75rem"></div>
@@ -231,7 +232,8 @@ const StatusHTML = `<!doctype html>
     var name = el('div', 'file-name', file || account.label || 'Account');
     if (file) { name.title = file; }
     cell.appendChild(name);
-    var plan = account.label && account.label !== 'Account' ? account.label : (account.plan_type ? 'Plan ' + account.plan_type : '');
+    var plan = account.label || (account.plan_type ? 'Plan ' + account.plan_type : '');
+    if (account.scope) { plan = plan ? plan + ' · ' + account.scope : account.scope; }
     if (plan) { cell.appendChild(el('div', 'muted', plan)); }
     return cell;
   }
@@ -254,6 +256,7 @@ const StatusHTML = `<!doctype html>
     if (left == null) { left = 100 - window.used_percent; }
     left = Math.max(0, Math.min(100, left));
     var box = el('div', 'usage');
+    if (arguments.length > 3 && arguments[3]) { box.appendChild(el('div', 'muted', arguments[3])); }
     box.appendChild(el('code', null, (100 - left).toFixed(0) + '% used / ' + left.toFixed(0) + '% left'));
     box.appendChild(remainingBar(left));
     if (withReset) {
@@ -290,10 +293,11 @@ const StatusHTML = `<!doctype html>
     return String(size || 0) + ' (' + strategy + source + ')';
   }
 
-  function metric(label, value) {
+  function metric(label, value, note) {
     var node = el('div', 'metric');
     node.appendChild(el('div', 'label', label));
     node.appendChild(el('div', 'value', value));
+    if (note) { node.appendChild(el('div', 'muted', note)); }
     return node;
   }
 
@@ -422,8 +426,8 @@ const StatusHTML = `<!doctype html>
 
     var live = data.live || {};
     replace(document.getElementById('header-chips'), [
-      metric('Selected', data.selected_label || 'none'),
-      metric('First priority', data.first_priority_label || 'none'),
+      metric('Last used Live', data.selected_label || 'none'),
+      metric('Text fill-first #1', data.first_priority_label || 'none', data.first_priority_warning),
       metric('Next Live', data.next_live_label || (live.enabled ? 'none eligible' : '—')),
       metric('Idle / In use', data.idle === false ? 'In use' : 'Idle'),
       metric('Fail closed', data.fail_closed ? 'yes' : (live.source === 'allowlist' ? 'no' : '—'))
@@ -459,20 +463,21 @@ const StatusHTML = `<!doctype html>
       if (account.in_use) { role.appendChild(el('span', 'pill ok', 'in use')); }
       else if (account.selected) { role.appendChild(el('span', 'pill info', 'selected')); }
       if (account.next_live) { role.appendChild(el('span', 'pill info', 'next Live')); }
-      if (account.first_priority) { role.appendChild(el('span', 'pill ok', 'fill-first #1')); }
+      if (account.first_priority) { role.appendChild(el('span', 'pill ok', 'text #1')); }
       if (account.pinned) { role.appendChild(el('span', 'pill info', 'Pinned')); }
-      if (!account.order) { role.appendChild(el('span', 'muted', 'not Live')); }
+      if (account.scope === 'Text only' || !account.order) { role.appendChild(el('span', 'muted', 'Text only')); }
       if (!role.childNodes.length) { role.appendChild(el('span', 'muted', '—')); }
       var state = el('div');
-      state.appendChild(el('span', account.host_state === 'eligible' || account.host_state === 'live next' || account.host_state === 'fill-first' ? 'pill ok' : 'pill warn', account.host_state || '—'));
+      var okState = account.host_state === 'eligible' || account.host_state === 'live next' || account.host_state === 'fill-first';
+      state.appendChild(el('span', okState ? 'pill ok' : 'pill warn', account.host_state || '—'));
       if (account.warning) { state.appendChild(el('div', 'muted', account.warning)); }
       var liveCell = account.order ? '#' + account.order : '—';
-      var ff = el('div');
-      if (account.fill_first_order) {
-        ff.appendChild(el('div', null, '#' + account.fill_first_order));
-        ff.appendChild(el('div', 'muted', String(account.fill_first)));
+      var ff = el('div', 'ff-cell');
+      if (account.fill_first_assigned) {
+        if (account.fill_first_order) { ff.appendChild(el('div', null, '#' + account.fill_first_order)); }
+        ff.appendChild(el('div', 'muted', 'prio ' + String(account.fill_first)));
       } else {
-        ff.appendChild(el('span', 'muted', account.fill_first ? String(account.fill_first) : '—'));
+        ff.appendChild(el('span', 'muted', '—'));
       }
       return [
         liveCell,
@@ -480,14 +485,14 @@ const StatusHTML = `<!doctype html>
         accountNameCell(account),
         role,
         state,
-        usageCell(account.weekly_window, '—', true),
-        usageCell(account.five_hour_window, '—', true),
+        usageCell(account.weekly_window, '—', true, 'Text weekly'),
+        usageCell(account.five_hour_window, '—', true, 'Text 5-hour'),
         pinControls(account, data)
       ];
     });
     replace(document.getElementById('combined-accounts'), [
       combinedRows.length
-        ? table(['Live #', 'Fill-first #', 'Account', 'Role', 'Host state', 'Weekly', 'Five-hour', 'Pins'], combinedRows)
+        ? table(['Live order', 'Text fill-first #', 'Account', 'Role', 'Host state', 'Weekly', 'Five-hour', 'Pins'], combinedRows)
         : el('div', 'empty', 'No Codex accounts on this host. Quota from other providers stays in Details.')
     ]);
 

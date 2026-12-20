@@ -217,8 +217,11 @@ func TestPageIsResponsive(t *testing.T) {
 		"word-break: break-word",
 		"text-overflow: ellipsis",
 		"function accountNameCell",
-		"Fill-first #",
-		"fill_first_order",
+		"Live order",
+		"Text fill-first #",
+		"Last used Live",
+		"fill_first_assigned",
+		"prio ",
 	} {
 		if !strings.Contains(StatusHTML, want) {
 			t.Errorf("page is missing responsive rule %q", want)
@@ -943,8 +946,87 @@ func TestPinnedExhaustedShowsWarning(t *testing.T) {
 		t.Fatalf("combined = %+v", view.CombinedAccounts)
 	}
 	row := view.CombinedAccounts[0]
-	if !row.Pinned || row.FillFirst != 100 || row.Warning != "Pinned; exhausted" {
+	if !row.Pinned || row.FillFirst != 100 || !row.FillFirstAssigned || row.Warning != "Pinned; exhausted" {
 		t.Fatalf("pinned exhausted = %+v", row)
+	}
+	if !row.FirstPriority || view.FirstPriorityWarning != "Pinned; exhausted" {
+		t.Fatalf("text fill-first #1 must keep the exhausted warning, chip=%q warn=%q", view.FirstPriorityLabel, view.FirstPriorityWarning)
+	}
+}
+
+func TestCombinedFourRowLiveAndTextScopes(t *testing.T) {
+	handler, sources := newTestHandler()
+	sources.liveConfig = live.Config{AuthIDs: []string{"team.json", "karl.json", "alice.json"}, Strategy: live.StrategyFillFirst, FailClosed: true}
+	sources.liveStats = live.Stats{LastAuthID: "team.json", LastAt: now.Add(-time.Hour)}
+	sources.candidates = map[string][]pluginapi.SchedulerAuthCandidate{
+		"codex": {
+			{ID: "team.json", Provider: "codex", Priority: 50, Attributes: map[string]string{"plan_type": "team", "unavailable": "true"}},
+			{ID: "karl.json", Provider: "codex", Priority: 40, Attributes: map[string]string{"plan_type": "plus"}},
+			{ID: "alice.json", Provider: "codex", Priority: 30, Attributes: map[string]string{"plan_type": "plus"}},
+			{ID: "extra-team.json", Provider: "codex", Priority: 20, Attributes: map[string]string{"plan_type": "team"}},
+		},
+	}
+	sources.quota = router.Quota{
+		"team.json":       {UpdatedAt: now, Windows: []router.QuotaWindow{{Minutes: 10080, UsedPercent: 16, ResetsAt: now.Add(6 * 24 * time.Hour)}, {Minutes: 300, UsedPercent: 100, ResetsAt: now.Add(25 * time.Minute)}}},
+		"karl.json":       {UpdatedAt: now, Windows: []router.QuotaWindow{{Minutes: 10080, UsedPercent: 16, ResetsAt: now.Add(6 * 24 * time.Hour)}, {Minutes: 300, UsedPercent: 0, ResetsAt: now.Add(4 * time.Hour)}}},
+		"alice.json":      {UpdatedAt: now, Windows: []router.QuotaWindow{{Minutes: 10080, UsedPercent: 16, ResetsAt: now.Add(6 * 24 * time.Hour)}, {Minutes: 300, UsedPercent: 0, ResetsAt: now.Add(4 * time.Hour)}}},
+		"extra-team.json": {UpdatedAt: now, Windows: []router.QuotaWindow{{Minutes: 10080, UsedPercent: 26, ResetsAt: now.Add(5 * 24 * time.Hour)}, {Minutes: 300, UsedPercent: 61, ResetsAt: now.Add(4 * time.Hour)}}},
+	}
+	view := handler.statusView(context.Background())
+	if len(view.CombinedAccounts) != 4 {
+		t.Fatalf("combined n=%d %+v", len(view.CombinedAccounts), view.CombinedAccounts)
+	}
+	byID := map[string]CombinedAccountView{}
+	for _, account := range view.CombinedAccounts {
+		byID[account.AuthID] = account
+	}
+	live1 := byID["team.json"]
+	if live1.Order != 1 || !live1.FillFirstAssigned || live1.FillFirst != 0 || live1.FillFirstOrder != 0 || live1.Scope != "Live" || live1.HostState != "unavailable" || !live1.Selected {
+		t.Fatalf("live #1 = %+v, want unavailable text priority 0", live1)
+	}
+	live2 := byID["karl.json"]
+	if live2.Order != 2 || !live2.NextLive || live2.Scope != "Live" {
+		t.Fatalf("live #2 = %+v, want Next Live", live2)
+	}
+	extra := byID["extra-team.json"]
+	if extra.Order != 0 || extra.Scope != "Text only" || extra.HostState != "Text only" || extra.FillFirst != 100 || extra.FillFirstOrder != 1 || !extra.FirstPriority {
+		t.Fatalf("extra Team = %+v, want text #1 prio 100", extra)
+	}
+	if live1.IdentitySuffix == "" || extra.IdentitySuffix == "" || live1.IdentitySuffix == extra.IdentitySuffix {
+		t.Fatalf("duplicate Team suffixes live=%q extra=%q", live1.IdentitySuffix, extra.IdentitySuffix)
+	}
+	if !strings.Contains(view.SelectedLabel, live1.IdentitySuffix) {
+		t.Fatalf("last used Live chip = %q, want live Team suffix", view.SelectedLabel)
+	}
+	if !strings.Contains(view.FirstPriorityLabel, extra.IdentitySuffix) {
+		t.Fatalf("text fill-first #1 chip = %q, want extra Team suffix", view.FirstPriorityLabel)
+	}
+	if view.NextLiveLabel != "Karl Plus" {
+		t.Fatalf("Next Live chip = %q, want Karl Plus", view.NextLiveLabel)
+	}
+	if view.Live.NextAuthID != "karl.json" {
+		t.Fatalf("Live selection = %q, want karl.json", view.Live.NextAuthID)
+	}
+}
+
+func TestNoEligibleLiveAccount(t *testing.T) {
+	handler, sources := newTestHandler()
+	sources.liveConfig = live.Config{AuthIDs: []string{"team.json"}, Strategy: live.StrategyFillFirst, FailClosed: true}
+	sources.candidates = map[string][]pluginapi.SchedulerAuthCandidate{
+		"codex": {{ID: "team.json", Provider: "codex", Priority: 50, Attributes: map[string]string{"plan_type": "team", "unavailable": "true"}}},
+	}
+	sources.quota = router.Quota{
+		"team.json": {UpdatedAt: now, Windows: []router.QuotaWindow{{Minutes: 10080, UsedPercent: 10, ResetsAt: now.Add(24 * time.Hour)}, {Minutes: 300, UsedPercent: 100, ResetsAt: now.Add(time.Hour)}}},
+	}
+	view := handler.statusView(context.Background())
+	if view.NextLiveLabel != "" {
+		t.Fatalf("Next Live = %q, want empty when none eligible", view.NextLiveLabel)
+	}
+	if !view.FailClosed || !view.Live.FailClosed {
+		t.Fatal("fail closed must stay set")
+	}
+	if len(view.CombinedAccounts) != 1 || view.CombinedAccounts[0].NextLive {
+		t.Fatalf("combined = %+v", view.CombinedAccounts)
 	}
 }
 
