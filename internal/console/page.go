@@ -127,7 +127,7 @@ const StatusHTML = `<!doctype html>
 
   <section class="card">
     <h2>Accounts</h2>
-    <p class="muted">Two queues on one list. <strong>Live order</strong> is the configured voice allowlist preference. <strong>Next Live</strong> is the first eligible Live account, which can skip an unavailable Live order #1. <strong>Text fill-first #</strong> is Codex text routing (weekly-soonest; #1 is priority 100). Text priority 0 is an explicit exhausted rank, not a missing value. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
+    <p class="muted">Rows default to <strong>text fill-first</strong> order (#1 first). <strong>Live order</strong> is the configured voice allowlist, not the row order. <strong>Next Live</strong> is the first eligible Live account, which can skip an unavailable Live order #1. Text priority 0 is an explicit exhausted rank, not a missing value. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
     <div class="grid" id="header-chips"></div>
     <div class="toolbar mgmt" id="plan-chips" style="margin-top:0.75rem"></div>
     <div class="toolbar mgmt" id="pin-key-bar" style="margin-top:0.5rem">

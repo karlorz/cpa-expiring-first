@@ -759,7 +759,27 @@ func (h *Handler) combinedAccounts(byProvider map[string][]pluginapi.SchedulerAu
 	}
 	markFirstPriority(out)
 	applyIdentitySuffixes(out)
+	sortCombinedByTextFillFirst(out)
 	return out
+}
+
+func sortCombinedByTextFillFirst(rows []CombinedAccountView) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		return textFillFirstSortKey(rows[i]) < textFillFirstSortKey(rows[j])
+	})
+}
+
+func textFillFirstSortKey(row CombinedAccountView) int {
+	if row.FillFirstAssigned && row.FillFirstOrder > 0 {
+		return row.FillFirstOrder
+	}
+	if row.FillFirstAssigned {
+		return 1000 - row.FillFirst
+	}
+	if row.Order > 0 {
+		return 2000 + row.Order
+	}
+	return 3000
 }
 
 func firstCodexPreviewModel(cfg router.Config) string {

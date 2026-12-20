@@ -1,3 +1,7 @@
+## v0.3.31
+
+- Combined Accounts lists rows in text fill-first order by default. Live order stays the configured voice allowlist in its own column.
+
 ## v0.3.30
 
 - Pin and Probe reuse the same-origin CPAMC login (`cli-proxy-auth` in localStorage). No extra management-key field when already logged in.

@@ -235,6 +235,7 @@ func TestPageIsResponsive(t *testing.T) {
 		"readManagementKey",
 		"Using the management center login",
 		"cli-proxy-auth",
+		"text fill-first",
 	} {
 		if !strings.Contains(StatusHTML, want) {
 			t.Errorf("page is missing responsive rule %q", want)
@@ -889,11 +890,15 @@ func TestCombinedAccountsUseOperatorLabelsAndFillFirst(t *testing.T) {
 	if len(view.CombinedAccounts) != 3 {
 		t.Fatalf("combined = %+v, want Team, Karl Plus, Alice Plus", view.CombinedAccounts)
 	}
-	if view.CombinedAccounts[0].Label != "Team" || view.CombinedAccounts[1].Label != "Karl Plus" || view.CombinedAccounts[2].Label != "Alice Plus" {
-		t.Fatalf("labels = %+v", view.CombinedAccounts)
+	byLabel := map[string]CombinedAccountView{}
+	for _, account := range view.CombinedAccounts {
+		byLabel[account.Label] = account
 	}
-	if view.CombinedAccounts[0].Order != 1 || view.CombinedAccounts[0].Role != "in use" || !view.CombinedAccounts[0].NextLive {
-		t.Fatalf("team row = %+v, want Live order 1 in use and next Live", view.CombinedAccounts[0])
+	if byLabel["Team"].Order != 1 || byLabel["Team"].Role != "in use" || !byLabel["Team"].NextLive {
+		t.Fatalf("team row = %+v, want Live order 1 in use and next Live", byLabel["Team"])
+	}
+	if view.CombinedAccounts[0].FillFirstOrder != 1 {
+		t.Fatalf("first row = %+v, want text fill-first #1 first", view.CombinedAccounts[0])
 	}
 	if view.SelectedLabel != "Team" || view.NextLiveLabel != "Team" || view.Idle {
 		t.Fatalf("chips selected=%q next=%q idle=%v", view.SelectedLabel, view.NextLiveLabel, view.Idle)
@@ -1019,6 +1024,9 @@ func TestCombinedFourRowLiveAndTextScopes(t *testing.T) {
 	}
 	if view.Live.NextAuthID != "karl.json" {
 		t.Fatalf("Live selection = %q, want karl.json", view.Live.NextAuthID)
+	}
+	if view.CombinedAccounts[0].AuthID != "extra-team.json" || view.CombinedAccounts[0].FillFirstOrder != 1 {
+		t.Fatalf("row 0 = %+v, want text fill-first #1 extra Team first", view.CombinedAccounts[0])
 	}
 }
 
