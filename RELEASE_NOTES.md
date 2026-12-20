@@ -1,3 +1,7 @@
+## v0.3.21
+
+- Combined Account column shows the credential filename with flex ellipsis (full name on hover) and the plan label underneath, matching Quota Management.
+
 ## v0.3.20
 
 - Combined-row labels use host plan_type when the credential filename is redacted (Free / Plus / Team / Pro instead of Account).

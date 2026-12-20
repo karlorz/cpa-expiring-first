@@ -215,6 +215,8 @@ func TestPageIsResponsive(t *testing.T) {
 		".table-wrap { width: 100%; max-width: 100%; overflow-x: auto; }",
 		"overflow-wrap: anywhere",
 		"word-break: break-word",
+		"text-overflow: ellipsis",
+		"function accountNameCell",
 	} {
 		if !strings.Contains(StatusHTML, want) {
 			t.Errorf("page is missing responsive rule %q", want)

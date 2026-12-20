@@ -45,6 +45,11 @@ const StatusHTML = `<!doctype html>
   .table-wrap { width: 100%; max-width: 100%; overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
   th, td { text-align: left; padding: 0.45rem 0.5rem; border-bottom: 1px solid var(--border); vertical-align: top; overflow-wrap: anywhere; word-break: break-word; }
+  .file-cell { display: flex; flex-direction: column; min-width: 0; max-width: 18rem; }
+  .file-name {
+    display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    overflow-wrap: normal; word-break: keep-all; font-family: var(--mono); font-size: 0.8rem;
+  }
   th { color: var(--text-muted); font-weight: 600; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.04em; }
   tr:last-child td { border-bottom: none; }
   code { font-family: var(--mono); font-size: 0.8rem; overflow-wrap: anywhere; }
@@ -212,6 +217,23 @@ const StatusHTML = `<!doctype html>
     node.appendChild(body);
     wrap.appendChild(node);
     return wrap;
+  }
+
+  function authBaseName(id) {
+    if (!id) { return ''; }
+    var parts = String(id).split(/[/\\]/);
+    return parts[parts.length - 1] || String(id);
+  }
+
+  function accountNameCell(account) {
+    var cell = el('div', 'file-cell');
+    var file = authBaseName(account.auth_id);
+    var name = el('div', 'file-name', file || account.label || 'Account');
+    if (file) { name.title = file; }
+    cell.appendChild(name);
+    var plan = account.label && account.label !== 'Account' ? account.label : (account.plan_type ? 'Plan ' + account.plan_type : '');
+    if (plan) { cell.appendChild(el('div', 'muted', plan)); }
+    return cell;
   }
 
   function remainingBar(percent) {
@@ -445,7 +467,7 @@ const StatusHTML = `<!doctype html>
       if (account.warning) { state.appendChild(el('div', 'muted', account.warning)); }
       return [
         account.order ? '#' + account.order : '—',
-        account.label || 'Account',
+        accountNameCell(account),
         role,
         account.fill_first,
         state,
