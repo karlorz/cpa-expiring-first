@@ -9,6 +9,7 @@ package probe
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -321,12 +322,23 @@ func (w *Worker) applyPriorityWrites(ctx context.Context, client *host.Client, s
 		rows = router.ApplyFillFirstPins(rows, cfg.FillFirstPins(), func(authID string) string {
 			return planByID[authID]
 		})
+		failedWrites := 0
 		for _, write := range router.AssignPriorityWrites(rows) {
 			file, okFile := fileByID[write.AuthID]
 			if !okFile {
 				continue
 			}
-			_ = client.PatchPriority(ctx, file, write.To)
+			if err := client.PatchPriority(ctx, file, write.To); err != nil {
+				failedWrites++
+			}
+		}
+		if failedWrites > 0 {
+			w.mu.Lock()
+			starter := w.starter
+			w.mu.Unlock()
+			if starter != nil {
+				starter.report(fmt.Sprintf("expiring-first: %d priority writes failed for provider %s; host priority readback may differ from the rank", failedWrites, provider))
+			}
 		}
 	}
 }
