@@ -9,6 +9,7 @@ package probe
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -74,7 +75,7 @@ func (s Snapshot) Quota() router.Quota {
 		if len(windows) == 0 {
 			continue
 		}
-		quota[account.AuthID] = router.QuotaAccount{UpdatedAt: account.ObservedAt, Windows: windows}
+		quota[account.AuthID] = router.QuotaAccount{UpdatedAt: account.ObservedAt, Windows: windows, PlanType: string(account.PlanType)}
 	}
 	return quota
 }
@@ -282,11 +283,18 @@ func (w *Worker) applyPriorityWrites(ctx context.Context, client *host.Client, s
 			continue
 		}
 		fileByID[file.ID] = file
-		byProvider[provider] = append(byProvider[provider], pluginapi.SchedulerAuthCandidate{
+		candidate := pluginapi.SchedulerAuthCandidate{
 			ID:       file.ID,
 			Provider: provider,
 			Priority: file.Priority,
-		})
+		}
+		if provider == "codex" {
+			candidate.Attributes = map[string]string{
+				"unavailable":      strconv.FormatBool(file.Unavailable),
+				"next_retry_after": file.NextRetryAfter.Format(time.RFC3339Nano),
+			}
+		}
+		byProvider[provider] = append(byProvider[provider], candidate)
 	}
 	for provider, candidates := range byProvider {
 		if router.ExcludeFromScheduler(provider) {

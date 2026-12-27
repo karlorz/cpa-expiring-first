@@ -1,3 +1,8 @@
+## v0.3.33
+
+- Codex text: a fresh, eligible weekly reading at exactly 0% used temporarily leads saved pins. With two unused accounts, the existing tie order applies; each rejoins the usual order on its first observed usage. Pins are retained and take the lead again when none remain unused.
+- A short-only, monthly, stale, expired or exhausted reading does not qualify for this exception. Fractional weekly usage is not rounded back to “unused”. Disabling `prefer_unused_codex` keeps pin precedence. Live Voice order is unchanged.
+
 ## v0.3.32
 
 - Text fill-first is the first column. Default sort is text fill-first; opt in to Live order. Empty quota cells say Waiting for probe. Browser refresh does not probe.

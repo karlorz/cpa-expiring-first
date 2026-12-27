@@ -64,10 +64,8 @@ func normalizeFillFirstPins(pins []FillFirstPin) ([]FillFirstPin, error) {
 	return out, nil
 }
 
-// ApplyFillFirstPins assigns fill-first integers after weekly-soonest ranking. Pinned accounts
-// take 100, 99, … in pin-list order, including exhausted accounts. Remaining eligible accounts
-// take the next integers in weekly-soonest order. Exhausted unpinned accounts stay 0. An empty
-// pin list leaves rows unchanged so AssignPriorityWrites keeps current weekly-soonest integers.
+// ApplyFillFirstPins orders text priorities in three tiers: fresh unused Codex weeks,
+// operator pins, then ordinary automatic order. Pin membership is never rewritten.
 func ApplyFillFirstPins(rows []CandidateRank, pins []FillFirstPin, planType func(authID string) string) []CandidateRank {
 	if len(rows) == 0 || len(pins) == 0 {
 		return rows
@@ -79,35 +77,38 @@ func ApplyFillFirstPins(rows []CandidateRank, pins []FillFirstPin, planType func
 	if len(pinnedIDs) == 0 {
 		return rows
 	}
-	pinnedAt := make(map[string]int, len(pinnedIDs))
-	for index, id := range pinnedIDs {
-		pinnedAt[id] = index
+	byID := make(map[string]int, len(rows))
+	for i := range rows {
+		byID[rows[i].AuthID] = i
+	}
+	for _, id := range pinnedIDs {
+		rows[byID[id]].Pinned = true
 	}
 	next := FillFirstPriorityBase
+	assigned := make([]bool, len(rows))
 	assign := func(i int) {
-		rows[i].Pinned = true
+		if assigned[i] {
+			return
+		}
+		assigned[i] = true
 		rows[i].FillFirst = next
-		next--
-		if next < 1 {
-			next = 1
+		if next > 1 {
+			next--
+		}
+	}
+	// RankCandidates already supplied the normal tie-break order. One row can
+	// be both unused and pinned: assign its integer once, retain its pin.
+	for i := range rows {
+		if rows[i].Order > 0 && rows[i].unusedWeekBeforePin {
+			assign(i)
 		}
 	}
 	for _, id := range pinnedIDs {
-		for i := range rows {
-			if rows[i].AuthID == id {
-				assign(i)
-				break
-			}
-		}
+		assign(byID[id])
 	}
 	for i := range rows {
-		if rows[i].Pinned || rows[i].Order <= 0 {
-			continue
-		}
-		rows[i].FillFirst = next
-		next--
-		if next < 1 {
-			next = 1
+		if rows[i].Order > 0 {
+			assign(i)
 		}
 	}
 	return rows

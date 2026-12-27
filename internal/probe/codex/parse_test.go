@@ -92,3 +92,11 @@ func TestParseWhamUsageRejectsUnknownPlan(t *testing.T) {
 		t.Fatalf("status = %q, want probe_failed", result.Status)
 	}
 }
+
+func TestFractionalWeeklyUsageIsNotUnused(t *testing.T) {
+	raw := []byte(`{"plan_type":"plus","rate_limit":{"secondary_window":{"used_percent":0.1,"reset_at":"2026-10-14T12:00:00Z","limit_window_seconds":604800}}}`)
+	rows := Windows(ParseWhamUsage(raw, observedAt))
+	if len(rows) != 1 || rows[0].UsedPercent <= 0.09 || rows[0].UsedPercent >= 0.11 {
+		t.Fatalf("fractional weekly reading: %+v", rows)
+	}
+}

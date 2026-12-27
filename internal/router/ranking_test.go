@@ -417,3 +417,77 @@ func TestFillFirstPinsDoNotChangeLiveAllowlistOrder(t *testing.T) {
 		t.Fatalf("LiveAuthIDs() = %v, want allowlist order unchanged by fill_first_pins", ids)
 	}
 }
+
+func TestUnusedWeeklyTemporarilyPrecedesTextPins(t *testing.T) {
+	cfg, err := ParseConfig([]byte("fill_first_pins: [{kind: plan, id: team}]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidates := []pluginapi.SchedulerAuthCandidate{{ID: "p", Priority: 100}, {ID: "a", Priority: 99}, {ID: "b", Priority: 98}}
+	pin := reading(weekly(57, t0.Add(2*24*time.Hour)))
+	pin.PlanType = "team"
+	source := &staticQuota{quota: Quota{"p": pin}}
+	s := NewScheduler(cfg, nil)
+	s.UseQuota(source)
+	req := pluginapi.SchedulerPickRequest{Provider: "codex", Providers: []string{"codex"}, Model: "model", Candidates: candidates}
+	for _, tc := range []struct {
+		a, b  float64
+		order [3]string
+	}{{0, 0, [3]string{"a", "b", "p"}}, {0.1, 0, [3]string{"b", "p", "a"}}, {0.1, 1, [3]string{"p", "a", "b"}}} {
+		source.quota["a"] = reading(weekly(tc.a, t0.Add(6*24*time.Hour)))
+		source.quota["b"] = reading(weekly(tc.b, t0.Add(6*24*time.Hour)))
+		rows := ApplyFillFirstPins(RankCandidates(candidates, source.quota, "codex", "model", t0, cfg), cfg.FillFirstPins(), func(id string) string { return source.quota[id].PlanType })
+		for _, r := range rows {
+			if r.Pinned != (r.AuthID == "p") {
+				t.Fatalf("pin changed: %+v", r)
+			}
+			p, _, _ := FillFirstInteger(r)
+			if p < 98 || p > 100 || tc.order[100-p] != r.AuthID {
+				t.Fatalf("step %+v; priorities %+v", tc, rows)
+			}
+		}
+		mustPick(t, s, req, t0, tc.order[0])
+		if id, ok := s.Preview(candidates, "codex", "model", t0); !ok || id != tc.order[0] {
+			t.Fatalf("preview %s %v; want %s", id, ok, tc.order[0])
+		}
+	}
+}
+
+func TestUnusedWeeklyExceptionGates(t *testing.T) {
+	reset := t0.Add(48 * time.Hour)
+	wk := reading(weekly(0, reset))
+	pin := []FillFirstPin{{Kind: FillFirstPinKindAuth, ID: "p"}}
+	for _, tc := range []struct {
+		name, provider, conf string
+		quota                QuotaAccount
+		attrs                map[string]string
+	}{
+		{"off", "codex", "prefer_unused_codex: false", wk, nil},
+		{"not-codex", "xai", "", wk, nil},
+		{"missing", "codex", "", QuotaAccount{}, nil},
+		{"stale", "codex", "", QuotaAccount{UpdatedAt: t0.Add(-time.Hour), Windows: wk.Windows}, nil},
+		{"future evidence", "codex", "", QuotaAccount{UpdatedAt: t0.Add(time.Hour), Windows: wk.Windows}, nil},
+		{"weekly expired", "codex", "", reading(weekly(0, t0.Add(-time.Second))), nil},
+		{"short-only", "codex", "", reading(session(0, reset)), nil},
+		{"monthly-only", "codex", "", reading(QuotaWindow{Minutes: 43200, UsedPercent: 0, ResetsAt: reset}), nil},
+		{"exhausted with no reset", "codex", "", reading(weekly(0, reset), session(100, time.Time{})), nil},
+		{"five-hour exhausted", "codex", "", reading(weekly(0, reset), session(100, reset)), nil},
+		{"disabled", "codex", "", wk, map[string]string{"disabled": "true"}},
+		{"cooldown", "codex", "", wk, map[string]string{"next_retry_after": reset.Format(time.RFC3339Nano)}},
+		{"unavailable", "codex", "", wk, map[string]string{"unavailable": "true"}},
+		{"model mismatch", "codex", "", reading(QuotaWindow{Minutes: 10080, Models: []string{"other"}, ResetsAt: reset}), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := ParseConfig([]byte(tc.conf))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := ApplyFillFirstPins(RankCandidates([]pluginapi.SchedulerAuthCandidate{{ID: "p"}, {ID: "u", Attributes: tc.attrs}}, Quota{"p": reading(weekly(20, reset)), "u": tc.quota}, tc.provider, "model", t0, cfg), pin, nil)
+			for _, r := range rows {
+				if r.AuthID == "p" && r.FillFirst != 100 {
+					t.Fatalf("pin displaced: %+v", rows)
+				}
+			}
+		})
+	}
+}

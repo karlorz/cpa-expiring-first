@@ -127,7 +127,7 @@ const StatusHTML = `<!doctype html>
 
   <section class="card">
     <h2>Accounts</h2>
-    <p class="muted"><strong>Text fill-first #</strong> is Codex text routing (priority 100 is #1). <strong>Live order</strong> is the voice allowlist. They cooperate: text ranking picks Codex text accounts; Live order only decides voice. Rows default to text fill-first; opt in to Live order with the sort control. Empty weekly/five-hour cells mean the snapshot has no probe yet — browser refresh does not probe. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
+    <p class="muted"><strong>Text fill-first #</strong> is Codex text routing (priority 100 is #1). <strong>Live order</strong> is the voice allowlist. When enabled, fresh unused Codex weeks temporarily rank above saved pins. After usage is observed, the next unused week leads; when none remain, the pin leads again. Live order only decides voice. Rows default to text fill-first; opt in to Live order with the sort control. Empty weekly/five-hour cells mean the snapshot has no probe yet — browser refresh does not probe. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
     <p class="muted" id="probe-status"></p>
     <div class="grid" id="header-chips"></div>
     <div class="toolbar" id="sort-bar" style="margin-top:0.75rem"></div>
@@ -370,6 +370,13 @@ const StatusHTML = `<!doctype html>
     return wrap;
   }
 
+  // Never round a positive usage down to zero (or remaining up to full).
+  function formatQuotaPercent(value) {
+    if (value > 0 && value < 0.01) { return '<0.01'; }
+    if (value > 99.99 && value < 100) { return '>99.99'; }
+    return String(Number(value.toFixed(2)));
+  }
+
   function usageCell(window, fallback, withReset) {
     if (!window || (window.remaining_percent == null && window.used_percent == null)) {
       var empty = el('div', 'muted');
@@ -382,7 +389,7 @@ const StatusHTML = `<!doctype html>
     var box = el('div', 'usage');
     if (arguments.length > 3 && arguments[3]) { box.appendChild(el('div', 'muted', arguments[3])); }
     var reset = withReset ? resetText(window) : '';
-    var line = (100 - left).toFixed(0) + '% used / ' + left.toFixed(0) + '% left';
+    var line = formatQuotaPercent(100 - left) + '% used / ' + formatQuotaPercent(left) + '% left';
     if (reset && reset !== '—') { line += ' · ' + reset; }
     box.appendChild(el('code', null, line));
     box.appendChild(remainingBar(left));

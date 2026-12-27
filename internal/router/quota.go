@@ -32,6 +32,8 @@ type QuotaWindow struct {
 
 // QuotaAccount is the latest quota reading of one credential.
 type QuotaAccount struct {
+	// PlanType is the observed provider plan for text plan-pins.
+	PlanType  string
 	UpdatedAt time.Time
 	Windows   []QuotaWindow
 }
@@ -288,6 +290,28 @@ func accountUnused(account QuotaAccount, model string, now time.Time, reservePer
 	return found && used <= 0
 }
 
+// A five-hour or monthly reading alone is not evidence that a weekly period is
+// unused. Never infer a fresh unused period from a reset that has already passed.
+func confirmedUnusedWeek(account QuotaAccount, model string, now time.Time, reserve float64) bool {
+	found := false
+	for _, w := range account.Windows {
+		if !appliesTo(w, model) {
+			continue
+		}
+		if w.ResetsAt.IsZero() && w.UsedPercent >= 100-reserve {
+			return false
+		}
+		if w.Minutes != 7*24*60 {
+			continue
+		}
+		if w.UsedPercent != 0 || (!w.ResetsAt.IsZero() && !w.ResetsAt.After(now)) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 func preferUsedFor(cfg Config, provider string) bool {
 	return cfg.PreferUsed() && freetier.IsProvider(provider)
 }
@@ -380,6 +404,8 @@ type CandidateRank struct {
 	Unused bool
 	// UnusedFirst reports that unused accounts of this provider rank before used ones.
 	UnusedFirst bool
+	// unusedWeekBeforePin requires a positive identification of the weekly window.
+	unusedWeekBeforePin bool
 	// Pinned reports that fill_first_pins assigned this row's integer.
 	Pinned bool
 	// FillFirst is the integer write_priorities should persist after pins are applied.
@@ -456,6 +482,9 @@ func RankCandidates(candidates []pluginapi.SchedulerAuthCandidate, quota Quota, 
 			if mode != unusedRankNone {
 				row.Unused = accountUnused(evidence, baseModel(model), now, cfg.ReservePercent())
 				row.UnusedFirst = mode == unusedRankFirst
+				if row.Unused && row.UnusedFirst && !evidence.UpdatedAt.After(now) {
+					row.unusedWeekBeforePin = confirmedUnusedWeek(evidence, baseModel(model), now, cfg.ReservePercent())
+				}
 			}
 		}
 		rows = append(rows, row)

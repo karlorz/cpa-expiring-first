@@ -20,8 +20,9 @@ type effectiveWindow struct {
 }
 
 type parsedWindow struct {
-	resetAt   *time.Time
-	remaining int64
+	exactRemaining float64
+	resetAt        *time.Time
+	remaining      int64
 }
 
 // pickEffectiveWindow selects the window that decides when the credential is usable again: the
@@ -43,7 +44,7 @@ func pickPaidWindow(usage whamUsage, observedAt time.Time) (effectiveWindow, boo
 	if hasFiveHour && hasWeekly {
 		windowsList := []reading.QuotaWindow{
 			{Duration: 5 * time.Hour, Remaining: fiveHour.remaining, ResetAt: *fiveHour.resetAt},
-			{Duration: 7 * 24 * time.Hour, Remaining: weekly.remaining, ResetAt: *weekly.resetAt},
+			{Duration: 7 * 24 * time.Hour, Remaining: weekly.remaining, ExactRemaining: &weekly.exactRemaining, ResetAt: *weekly.resetAt},
 		}
 		short, shortReset := int64Ptr(fiveHour.remaining), fiveHour.resetAt
 		long := int64Ptr(weekly.remaining)
@@ -71,7 +72,7 @@ func pickPaidWindow(usage whamUsage, observedAt time.Time) (effectiveWindow, boo
 			resetAt:             weekly.resetAt,
 			remaining:           weekly.remaining,
 			windowType:          WindowWeekly,
-			windows:             []reading.QuotaWindow{{Duration: 7 * 24 * time.Hour, Remaining: weekly.remaining, ResetAt: *weekly.resetAt}},
+			windows:             []reading.QuotaWindow{{Duration: 7 * 24 * time.Hour, Remaining: weekly.remaining, ExactRemaining: &weekly.exactRemaining, ResetAt: *weekly.resetAt}},
 			longWindowResetAt:   weekly.resetAt,
 			longWindowRemaining: int64Ptr(weekly.remaining),
 		}, true
@@ -111,10 +112,10 @@ func pickWindow(usage whamUsage, observedAt time.Time, match func(whamWindow) bo
 		}
 		resetAt := windowResetTime(observedAt, window)
 		remaining, okRemaining := windowRemaining(window)
-		if resetAt == nil || !okRemaining {
+		if resetAt == nil || !okRemaining || !(remaining >= 0 && remaining <= 100) {
 			return parsedWindow{}, false
 		}
-		return parsedWindow{resetAt: resetAt, remaining: remaining}, true
+		return parsedWindow{resetAt: resetAt, remaining: wire.ClampPercent(remaining), exactRemaining: remaining}, true
 	}
 	return parsedWindow{}, false
 }

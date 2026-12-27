@@ -22,7 +22,9 @@ const (
 type QuotaWindow struct {
 	Duration  time.Duration
 	Remaining int64
-	ResetAt   time.Time
+	// ExactRemaining retains fractional observations when supplied by the provider.
+	ExactRemaining *float64
+	ResetAt        time.Time
 }
 
 // Status is the outcome of one probe.
@@ -63,6 +65,9 @@ type Window struct {
 // WindowFrom converts a parser window into a reading window.
 func WindowFrom(quota QuotaWindow, models []string) Window {
 	used := float64(100 - quota.Remaining)
+	if quota.ExactRemaining != nil {
+		used = 100 - *quota.ExactRemaining
+	}
 	if used < 0 {
 		used = 0
 	}

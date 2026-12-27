@@ -1116,3 +1116,38 @@ func TestPageDoesNotReprintCodexUnderEveryPreviewModel(t *testing.T) {
 		t.Fatal("page still renders Codex rows under every preview model")
 	}
 }
+
+func TestCombinedInboxUnusedWeekReleasesPriorityToSavedPin(t *testing.T) {
+	h, s := newTestHandler()
+	s.fillFirstPins = []router.FillFirstPin{{Kind: router.FillFirstPinKindAuth, ID: "p"}}
+	s.liveConfig = live.Config{AuthIDs: []string{"p", "a", "b"}, Strategy: live.StrategyFillFirst, FailClosed: true}
+	s.candidates = map[string][]pluginapi.SchedulerAuthCandidate{"codex": {{ID: "p", Provider: "codex", Priority: 100}, {ID: "a", Provider: "codex", Priority: 99}, {ID: "b", Provider: "codex", Priority: 98}}}
+	for _, tc := range []struct {
+		a, b  float64
+		first string
+	}{{0, 0, "a"}, {0.1, 0, "b"}, {0.1, 1, "p"}} {
+		s.quota = router.Quota{}
+		for id, used := range map[string]float64{"p": 57, "a": tc.a, "b": tc.b} {
+			s.quota[id] = router.QuotaAccount{UpdatedAt: now, Windows: []router.QuotaWindow{{Minutes: 10080, UsedPercent: used, ResetsAt: now.Add(time.Hour)}}}
+		}
+		view := h.statusView(context.Background())
+		if view.Live.NextAuthID != "p" {
+			t.Fatalf("changed live: %s", view.Live.NextAuthID)
+		}
+		found := false
+		for _, r := range view.CombinedAccounts {
+			if r.Pinned != (r.AuthID == "p") {
+				t.Fatalf("lost manual pin: %+v", r)
+			}
+			if r.FirstPriority {
+				found = true
+				if r.AuthID != tc.first || r.FillFirst != 100 || r.FillFirstOrder != 1 {
+					t.Fatalf("UI #1: %+v, want %s", r, tc.first)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("missing first row")
+		}
+	}
+}

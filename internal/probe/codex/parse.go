@@ -104,27 +104,27 @@ func windowResetTime(observedAt time.Time, window whamWindow) *time.Time {
 	return &resetAt
 }
 
-func windowRemaining(window whamWindow) (int64, bool) {
+func windowRemaining(window whamWindow) (float64, bool) {
 	if reached, okReached := wire.ToBool(window.LimitReached); okReached && reached {
 		return 0, true
 	}
 	if usedPercent, okPercent := wire.ToFloat64(window.UsedPercent); okPercent {
-		return wire.ClampPercent(100 - usedPercent), true
+		return (100 - usedPercent), true
 	}
 	limit, okLimit := wire.ToFloat64(window.Limit)
 	remaining, okRemaining := wire.ToFloat64(window.Remaining)
 	if okRemaining {
 		if okLimit && limit > 0 {
-			return wire.ClampPercent((remaining / limit) * 100), true
+			return ((remaining / limit) * 100), true
 		}
 		if remaining <= 1.0 && remaining >= 0 {
-			return wire.ClampPercent(remaining * 100), true
+			return (remaining * 100), true
 		}
-		return wire.ClampPercent(remaining), true
+		return (remaining), true
 	}
 	used, okUsed := wire.ToFloat64(window.Used)
 	if okLimit && okUsed && limit > 0 {
-		return wire.ClampPercent(((limit - used) / limit) * 100), true
+		return (((limit - used) / limit) * 100), true
 	}
 	return 0, false
 }

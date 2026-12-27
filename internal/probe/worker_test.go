@@ -352,3 +352,56 @@ func TestRefreshSkipsFreetierWorkBuddy(t *testing.T) {
 		t.Fatal("WorkBuddy quota must not be published")
 	}
 }
+
+func TestProbePersistsWeeklyExceptionAndRestoresSavedPlanPin(t *testing.T) {
+	now := time.Now().UTC()
+	cfg, err := router.ParseConfig([]byte("fill_first_pins: [{kind: plan, id: team}]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := NewWorker(router.NewMemoryQuota())
+	w.Configure(cfg)
+	fake := &fakeHost{auth: map[string]json.RawMessage{}}
+	for _, id := range []string{"a", "b", "p", "cooling"} {
+		f := host.AuthFile{ID: id + ".json", AuthIndex: id, Name: id + ".json", Provider: "codex"}
+		if id == "cooling" {
+			f.NextRetryAfter = now.Add(time.Hour)
+		}
+		fake.files = append(fake.files, f)
+		fake.auth[id] = json.RawMessage(`{"priority":0}`)
+	}
+	client := host.NewClient(fake)
+	for _, tc := range []struct {
+		a, b float64
+		want map[string]int
+	}{
+		{0, 0, map[string]int{"a": 100, "b": 99, "p": 98, "cooling": 0}},
+		{0.2, 0, map[string]int{"b": 100, "p": 99, "a": 98, "cooling": 0}},
+		{0.2, 1, map[string]int{"p": 100, "b": 99, "a": 98, "cooling": 0}},
+	} {
+		s := Snapshot{At: now}
+		for i, f := range fake.files {
+			var d struct{ Priority int }
+			if err := json.Unmarshal(fake.auth[f.AuthIndex], &d); err != nil {
+				t.Fatal(err)
+			}
+			fake.files[i].Priority = d.Priority
+			used := map[string]float64{"p": 57, "a": tc.a, "b": tc.b}[f.AuthIndex]
+			plan := reading.PlanTypePlus
+			if f.AuthIndex == "p" {
+				plan = reading.PlanTypeTeam
+			}
+			s.Accounts = append(s.Accounts, Account{AuthID: f.ID, Provider: "codex", ObservedAt: now, PlanType: plan, Windows: []reading.Window{{Minutes: 10080, UsedPercent: used, ResetsAt: now.Add(time.Hour)}}})
+		}
+		w.applyPriorityWrites(context.Background(), client, s)
+		for id, want := range tc.want {
+			var d struct{ Priority int }
+			if err := json.Unmarshal(fake.auth[id], &d); err != nil {
+				t.Fatal(err)
+			}
+			if d.Priority != want {
+				t.Fatalf("a=%g b=%g %s stored=%d want=%d", tc.a, tc.b, id, d.Priority, want)
+			}
+		}
+	}
+}

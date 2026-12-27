@@ -237,7 +237,7 @@ func (s *Scheduler) pick(req pluginapi.SchedulerPickRequest, now time.Time) (res
 			if !cfg.ProbeAntigravityClaudeGPT() {
 				quota = dropClaudeGPTQuota(quota)
 			}
-			if choice, ok := rankByQuota(req.Candidates, quota, key.model, now, cfg.MaxAge(), cfg.ReservePercent(), unusedRankFor(cfg, provider)); ok {
+			if choice, ok := textChoice(req.Candidates, quota, provider, key.model, now, cfg); ok {
 				ranked = true
 				return s.followQuota(key, choice, now)
 			}
@@ -302,6 +302,33 @@ func (s *Scheduler) pick(req pluginapi.SchedulerPickRequest, now time.Time) (res
 		return handled(fallback), nil, false
 	}
 	return handled(fallback), s.movePinLocked(key, fallback, now, event), false
+}
+
+// textChoice keeps plugin-handled Codex text picks and host integer writes on the
+// same three-tier rule. Never return an excluded row for a direct pick.
+func textChoice(candidates []pluginapi.SchedulerAuthCandidate, q Quota, provider, model string, now time.Time, cfg Config) (quotaChoice, bool) {
+	if normalizeProvider(provider) != "codex" || len(cfg.fillFirstPins) == 0 {
+		return rankByQuota(candidates, q, model, now, cfg.MaxAge(), cfg.ReservePercent(), unusedRankFor(cfg, provider))
+	}
+	plans := make(map[string]string, len(candidates))
+	for _, c := range candidates {
+		plans[c.ID] = q[c.ID].PlanType
+		if plans[c.ID] == "" || plans[c.ID] == "unknown" {
+			plans[c.ID] = c.Attributes["plan_type"]
+		}
+	}
+	rows := ApplyFillFirstPins(RankCandidates(candidates, q, provider, model, now, cfg), cfg.fillFirstPins, func(id string) string { return plans[id] })
+	best := -1
+	var choice quotaChoice
+	for _, row := range rows {
+		if row.Order == 0 {
+			continue
+		}
+		if prio, _, ok := FillFirstInteger(row); ok && prio > best {
+			best, choice = prio, quotaChoice{authID: row.AuthID, resetsAt: row.ResetsAt}
+		}
+	}
+	return choice, best >= 0
 }
 
 // followQuota serves the quota ranking's choice and records it as the route's pin, so the
@@ -395,7 +422,7 @@ func (s *Scheduler) Preview(candidates []pluginapi.SchedulerAuthCandidate, provi
 	if !cfg.ProbeAntigravityClaudeGPT() {
 		quota = dropClaudeGPTQuota(quota)
 	}
-	choice, okChoice := rankByQuota(candidates, quota, baseModel(model), now, cfg.MaxAge(), cfg.ReservePercent(), unusedRankFor(cfg, provider))
+	choice, okChoice := textChoice(candidates, quota, provider, baseModel(model), now, cfg)
 	if !okChoice {
 		return "", false
 	}
