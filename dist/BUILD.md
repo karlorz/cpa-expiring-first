@@ -1,5 +1,7 @@
 # Build artifacts
 
+Starting with v0.3.34 the release workflow builds Linux amd64/arm64 and Windows amd64. macOS is source-build-only and does not block publication.
+
 ## darwin/arm64 (built here)
 
 `dist/darwin_arm64/expiring-first.dylib` was built on this Mac (macOS, Apple Silicon):
@@ -30,5 +32,5 @@ CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -trimpath -buildmode=c-shared \
   -o dist/linux_arm64/expiring-first.so .
 ```
 
-The CI workflow (`.github/workflows/build.yml`) already builds every release target, including
+The CI workflow (`.github/workflows/build.yml`) builds all three distributed targets, including
 linux/arm64 on `ubuntu-24.04-arm`, so release artifacts come from CI rather than this machine.

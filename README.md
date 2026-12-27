@@ -282,6 +282,8 @@ With `pins_file`, the plugin writes the file (mode `0600`, replaced atomically) 
 
 ### Plugin marketplace
 
+From v0.3.34, automated releases publish Linux amd64/arm64 and Windows amd64 binaries only. macOS remains source-build-only; no macOS binary is promised by the latest release. The prior release tags remain historical.
+
 Add this fork's registry URL as a custom plugin store source:
 
 ```text

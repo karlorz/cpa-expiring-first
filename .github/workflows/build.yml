@@ -39,8 +39,6 @@ jobs:
         include:
           - { goos: linux, goarch: amd64, runner: ubuntu-24.04, ext: so }
           - { goos: linux, goarch: arm64, runner: ubuntu-24.04-arm, ext: so }
-          - { goos: darwin, goarch: amd64, runner: macos-15-intel, ext: dylib }
-          - { goos: darwin, goarch: arm64, runner: macos-15, ext: dylib }
           - { goos: windows, goarch: amd64, runner: windows-2025, ext: dll }
     defaults:
       run:
@@ -101,6 +99,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # Publish only the complete, declared release matrix. No partial or mislabeled release.
+          version="${GITHUB_REF_NAME#v}"
+          for platform in linux_amd64 linux_arm64 windows_amd64; do
+            archive="expiring-first_${version}_${platform}.zip"
+            test -f "dist/${archive}"
+            test -f "dist/${archive}.sha256"
+          done
+          test "$(find dist -maxdepth 1 -name '*.zip' -type f | wc -l)" -eq 3
+          test "$(find dist -maxdepth 1 -name '*.zip.sha256' -type f | wc -l)" -eq 3
+          (cd dist && sha256sum -c ./*.zip.sha256)
           sort dist/*.sha256 > dist/checksums.txt
           gh release create "${GITHUB_REF_NAME}" dist/*.zip dist/checksums.txt \
             --repo "${GITHUB_REPOSITORY}" \

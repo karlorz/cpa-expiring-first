@@ -1,3 +1,8 @@
+## v0.3.34
+
+- Release binaries now cover Linux amd64, Linux arm64 and Windows amd64. macOS binaries (Intel/Apple Silicon) are intentionally not distributed by this CI release workflow; macOS remains source-build-only.
+- Ships the v0.3.33 Codex weekly-unused-before-pin fix. No routing-source changes from that revision. v0.3.33 was tagged but its Apple Silicon runner was unavailable and the release job did not publish; the original tag remains unchanged.
+
 ## v0.3.33
 
 - Codex text: a fresh, eligible weekly reading at exactly 0% used temporarily leads saved pins. With two unused accounts, the existing tie order applies; each rejoins the usual order on its first observed usage. Pins are retained and take the lead again when none remain unused.
