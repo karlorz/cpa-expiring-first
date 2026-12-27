@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -1148,6 +1149,52 @@ func TestCombinedInboxUnusedWeekReleasesPriorityToSavedPin(t *testing.T) {
 		}
 		if !found {
 			t.Fatal("missing first row")
+		}
+	}
+}
+
+func TestCombinedAccountsTextAndAutomaticLiveUseIndependentOrders(t *testing.T) {
+	h, s := newTestHandler()
+	s.fillFirstPins = []router.FillFirstPin{{Kind: router.FillFirstPinKindAuth, ID: "p"}}
+	s.liveConfig = live.Config{Strategy: live.StrategyFillFirst}
+	s.candidates = map[string][]pluginapi.SchedulerAuthCandidate{"codex": {{ID: "p", Provider: "codex", Priority: 100}, {ID: "a", Provider: "codex", Priority: 99}, {ID: "b", Provider: "codex", Priority: 98}}}
+	store := &live.FallbackOrder{}
+	if _, err := store.SetPath(filepath.Join(t.TempDir(), live.FallbackOrderFileName)); err != nil {
+		t.Fatal(err)
+	}
+	order, err := store.Observe(s.candidates["codex"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.liveConfig.FallbackOrder = order
+	s.liveConfig.FallbackReady = true
+	for _, tc := range []struct {
+		a, b  float64
+		first string
+	}{{0, 0, "a"}, {0.1, 0, "b"}, {0.1, 1, "p"}} {
+		s.quota = router.Quota{}
+		for id, used := range map[string]float64{"p": 57, "a": tc.a, "b": tc.b} {
+			s.quota[id] = router.QuotaAccount{UpdatedAt: now, Windows: []router.QuotaWindow{{Minutes: 10080, UsedPercent: used, ResetsAt: now.Add(time.Hour)}}}
+		}
+		// Emulate the backend integer writes before the management view reads.
+		cfg := s.Config()
+		rows := router.ApplyFillFirstPins(router.RankCandidates(s.candidates["codex"], s.quota, "codex", "gpt-5-codex", now, cfg), cfg.FillFirstPins(), nil)
+		for _, r := range rows {
+			prio, _, _ := router.FillFirstInteger(r)
+			for i := range s.candidates["codex"] {
+				if s.candidates["codex"][i].ID == r.AuthID {
+					s.candidates["codex"][i].Priority = prio
+				}
+			}
+		}
+		view := h.statusView(context.Background())
+		if !view.Live.FallbackReady || view.Live.NextAuthID != "p" || view.Live.FillFirstAuthID != tc.first {
+			t.Fatalf("independent route view: %+v, text=%s", view.Live, tc.first)
+		}
+		for _, r := range view.CombinedAccounts {
+			if r.FirstPriority != (r.AuthID == tc.first) || r.Pinned != (r.AuthID == "p") {
+				t.Fatalf("row mismatch %+v", r)
+			}
 		}
 	}
 }

@@ -127,7 +127,7 @@ const StatusHTML = `<!doctype html>
 
   <section class="card">
     <h2>Accounts</h2>
-    <p class="muted"><strong>Text fill-first #</strong> is Codex text routing (priority 100 is #1). <strong>Live order</strong> is the voice allowlist. When enabled, fresh unused Codex weeks temporarily rank above saved pins. After usage is observed, the next unused week leads; when none remain, the pin leads again. Live order only decides voice. Rows default to text fill-first; opt in to Live order with the sort control. Empty weekly/five-hour cells mean the snapshot has no probe yet — browser refresh does not probe. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
+    <p class="muted"><strong>Text fill-first #</strong> is Codex text routing (priority 100 is #1). <strong>Live order</strong> is the configured voice allowlist or independently saved automatic order. When enabled, fresh unused Codex weeks temporarily rank above saved pins. After usage is observed, the next unused week leads; when none remain, the pin leads again. Live order only decides voice. Rows default to text fill-first; opt in to Live order with the sort control. Empty weekly/five-hour cells mean the snapshot has no probe yet — browser refresh does not probe. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
     <p class="muted" id="probe-status"></p>
     <div class="grid" id="header-chips"></div>
     <div class="toolbar" id="sort-bar" style="margin-top:0.75rem"></div>
@@ -160,7 +160,7 @@ const StatusHTML = `<!doctype html>
       <h2>Live Voice</h2>
       <details class="docs">
         <summary>How Live Voice scheduling works</summary>
-        <p class="muted">Live next pick follows live_auth_ids / live_oauth_ids among host-enabled credentials when that list is set. With no list, all available Codex OAuth credentials are used in host fill-first order (larger account priority first). If none are available, Live stays with the host scheduler. Disabled, cooling, and Live usage_limit_reached accounts are skipped. In use is the last Live pick from the last two minutes. Last used stays until a later Live pick; both survive a plugin reload when live_state_file is set. Host listing often omits Codex Live weekly 429s; StatusMessage resets_at is kept when present, and a later POST /v1/realtime/calls 429 in live_access_log is remembered for 1h when Codex omitted resets_at. A listing that still shows the account without usage_limit_reached drops unconfirmed remembers longer than 1h. Host fill-first is CPA account priority (larger = higher); write_priorities sets exhausted weekly text accounts to 0, so those rows can still be Live-eligible while fill-first skips them.</p>
+        <p class="muted">Live next pick follows live_auth_ids / live_oauth_ids among host-enabled credentials when that list is set. With no list, the automatic Live order is captured before Text priority writes and saved independently. New credentials are appended; eligibility is checked on every pick. If none are available, Live stays with the host scheduler. Disabled, cooling, and Live usage_limit_reached accounts are skipped. In use is the last Live pick from the last two minutes. Last used stays until a later Live pick; both survive a plugin reload when live_state_file is set. Host listing often omits Codex Live weekly 429s; StatusMessage resets_at is kept when present, and a later POST /v1/realtime/calls 429 in live_access_log is remembered for 1h when Codex omitted resets_at. A listing that still shows the account without usage_limit_reached drops unconfirmed remembers longer than 1h. Host fill-first is CPA account priority (larger = higher); write_priorities sets exhausted weekly text accounts to 0, so those rows can still be Live-eligible while fill-first skips them.</p>
       </details>
       <div class="grid" id="live-metrics"></div>
       <h2 style="margin-top:1rem">Recent Live decisions</h2>
@@ -419,7 +419,7 @@ const StatusHTML = `<!doctype html>
     if (!enabled) { return 'not configured'; }
     var size = live.pool_size != null ? live.pool_size : data.live_pool_size;
     var strategy = live.strategy || data.live_strategy || 'fill-first';
-    var source = live.source === 'available' ? ', available' : '';
+    var source = live.source === 'available' ? (live.fallback_order_ready ? ', independent order' : ', baseline pending') : '';
     return String(size || 0) + ' (' + strategy + source + ')';
   }
 
@@ -596,7 +596,7 @@ const StatusHTML = `<!doctype html>
     var live = data.live || {};
     replace(document.getElementById('header-chips'), [
       metric('Last used Live', data.selected_label || 'none'),
-      metric('Text fill-first #1', data.first_priority_label || 'none', data.first_priority_warning),
+      metric('Text fill-first #1', data.first_priority_label || 'none', !live.fallback_order_ready ? 'Priority writes held until Live order is durable; rank is a preview.' : data.first_priority_warning),
       metric('Next Live', data.next_live_label || (live.enabled ? 'none eligible' : '—')),
       metric('Idle / In use', data.idle === false ? 'In use' : 'Idle'),
       metric('Fail closed', data.fail_closed ? 'yes' : (live.source === 'allowlist' ? 'no' : '—'))

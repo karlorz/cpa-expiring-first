@@ -405,3 +405,24 @@ func TestProbePersistsWeeklyExceptionAndRestoresSavedPlanPin(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexPriorityWriteHeldWhenLiveBaselineUnpersistable(t *testing.T) {
+	now := time.Now().UTC()
+	f := &fakeHost{files: []host.AuthFile{{ID: "codex.json", AuthIndex: "codex", Name: "codex.json", Provider: "codex", Priority: 99}, {ID: "other.json", AuthIndex: "other", Name: "other.json", Provider: "antigravity", Priority: 0}}, auth: map[string]json.RawMessage{"codex": json.RawMessage(`{"priority":99}`), "other": json.RawMessage(`{"priority":0}`)}}
+	w := NewWorker(router.NewMemoryQuota())
+	w.Configure(router.DefaultConfig())
+	called := false
+	w.SetBeforeCodexPriorityWrite(func(files []host.AuthFile) bool { called = true; return false })
+	s := Snapshot{At: now, Accounts: []Account{{AuthID: "codex.json", Provider: "codex", ObservedAt: now, Windows: []reading.Window{{Minutes: 10080, UsedPercent: 0, ResetsAt: now.Add(time.Hour)}}}, {AuthID: "other.json", Provider: "antigravity", ObservedAt: now, Windows: []reading.Window{{Minutes: 10080, UsedPercent: 1, ResetsAt: now.Add(time.Hour)}}}}}
+	w.applyPriorityWrites(context.Background(), host.NewClient(f), s)
+	if !called {
+		t.Fatal("no fallback barrier")
+	}
+	if string(f.auth["codex"]) != `{"priority":99}` {
+		t.Fatal("Codex priority was written despite barrier")
+	}
+	var other struct{ Priority int }
+	if err := json.Unmarshal(f.auth["other"], &other); err != nil || other.Priority != 100 {
+		t.Fatal("unrelated provider priority was held", other, err)
+	}
+}

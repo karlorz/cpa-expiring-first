@@ -1,3 +1,8 @@
+## v0.3.35
+
+- Separate auto Live Voice order from text priorities when no explicit Live allowlist is configured. Initialize a durable hashed-identity-only order before any Codex priority write, keep the sequence stable across text writes and plugin reload, and append new credentials. Explicit allowlists and existing Live eligibility, failover and limit rules remain authoritative.
+- Hold Codex priority writes if the independent Live baseline cannot be durably prepared. The console identifies a pending baseline and distinguishes Text ranking from the actual independent Live order. No change to the Linux/Windows-only release matrix. The previous v0.3.34 rollout was rolled back because its empty-allowlist fallback used the very host priority updated by Text.
+
 ## v0.3.34
 
 - Release binaries now cover Linux amd64, Linux arm64 and Windows amd64. macOS binaries (Intel/Apple Silicon) are intentionally not distributed by this CI release workflow; macOS remains source-build-only.

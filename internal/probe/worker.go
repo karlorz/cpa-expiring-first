@@ -93,6 +93,7 @@ type Worker struct {
 	// probeAntigravityClaudeGPT probes Antigravity Claude/GPT/OpenAI quota. Default is off.
 	probeAntigravityClaudeGPT bool
 	writePriorities           bool
+	beforeCodexPriorityWrite  func([]host.AuthFile) bool
 	ranking                   router.Config
 	starter                   *windowStarter
 	// cancel stops the background loop; nil while it is not running.
@@ -113,6 +114,14 @@ func (w *Worker) SetLog(log func(string)) {
 	if starter != nil {
 		starter.setLog(log)
 	}
+}
+
+// SetBeforeCodexPriorityWrite installs the barrier used to preserve automatic Live
+// order before any text priority update. False holds Codex writes for this cycle.
+func (w *Worker) SetBeforeCodexPriorityWrite(hook func([]host.AuthFile) bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.beforeCodexPriorityWrite = hook
 }
 
 // SetInterval changes how often the background loop probes.
@@ -254,6 +263,7 @@ func (w *Worker) applyPriorityWrites(ctx context.Context, client *host.Client, s
 	}
 	w.mu.Lock()
 	cfg := w.ranking
+	beforeCodexWrite := w.beforeCodexPriorityWrite
 	w.mu.Unlock()
 	if cfg.MaxAge() == 0 {
 		cfg = router.DefaultConfig()
@@ -298,6 +308,9 @@ func (w *Worker) applyPriorityWrites(ctx context.Context, client *host.Client, s
 	}
 	for provider, candidates := range byProvider {
 		if router.ExcludeFromScheduler(provider) {
+			continue
+		}
+		if provider == "codex" && beforeCodexWrite != nil && !beforeCodexWrite(files) {
 			continue
 		}
 		model := "model"

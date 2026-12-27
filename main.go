@@ -63,6 +63,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -249,13 +250,15 @@ func configure(raw []byte) error {
 	attachQuotaFile(cfg.QuotaFile(), cfg.MaxAge())
 	attachLive(cfg)
 	attachLiveState(cfg.LiveStateFile())
+	attachLiveFallbackOrder(cfg)
 	liveAccessLogMu.Lock()
 	liveAccessLogPath = cfg.LiveAccessLog()
 	liveAccessLogMu.Unlock()
 	probeWorker.Configure(cfg)
+	attachFillFirstPinsFile(router.ResolveFillFirstPinsFile(cfg))
+	probeWorker.SetBeforeCodexPriorityWrite(prepareLiveFallbackOrder)
 	probeWorker.SetLog(logWarn)
 	probeWorker.Start(hostCallbacks{})
-	attachFillFirstPinsFile(router.ResolveFillFirstPinsFile(cfg))
 	return nil
 }
 
@@ -266,6 +269,47 @@ func attachLive(cfg router.Config) {
 		Strategy:   live.DefaultStrategy,
 		FailClosed: cfg.FailClosed(),
 	})
+}
+
+var liveFallbackOrder live.FallbackOrder
+var liveFallbackMu sync.Mutex
+
+func attachLiveFallbackOrder(cfg router.Config) {
+	liveFallbackMu.Lock()
+	defer liveFallbackMu.Unlock()
+	base := cfg.LiveStateFile()
+	if base == "" {
+		base = router.ResolveFillFirstPinsFile(cfg)
+	}
+	path := filepath.Join(filepath.Dir(base), live.FallbackOrderFileName)
+	order, err := liveFallbackOrder.SetPath(path)
+	if err != nil {
+		logWarn("expiring-first: Live fallback state invalid; Codex priority writes held")
+	}
+	liveSelector.SetFallbackOrder(order)
+}
+
+func prepareLiveFallbackOrder(files []host.AuthFile) bool {
+	liveFallbackMu.Lock()
+	defer liveFallbackMu.Unlock()
+	candidates := make([]pluginapi.SchedulerAuthCandidate, 0, len(files))
+	for _, file := range files {
+		provider := strings.ToLower(strings.TrimSpace(file.Provider))
+		if provider == "" {
+			provider = strings.ToLower(strings.TrimSpace(file.Type))
+		}
+		if provider == "codex" && file.ID != "" {
+			candidates = append(candidates, pluginapi.SchedulerAuthCandidate{ID: file.ID, Provider: provider, Priority: file.Priority})
+		}
+	}
+	order, err := liveFallbackOrder.Observe(candidates)
+	if err != nil {
+		liveSelector.HoldFallbackOrder()
+		logWarn("expiring-first: Live fallback state not durable; Codex priority writes held")
+		return false
+	}
+	liveSelector.SetFallbackOrder(order)
+	return true
 }
 
 var (
@@ -746,7 +790,7 @@ func configFields() []pluginapi.ConfigField {
 		{Name: "codex_window_start_after", Type: pluginapi.ConfigFieldTypeString, Description: "How long an unused Codex weekly window may sit at 0% used before the safety request. Default 30m."},
 		{Name: "codex_window_start_jitter", Type: pluginapi.ConfigFieldTypeString, Description: "Extra random delay added to codex_window_start_after so unused accounts are not pinged together. Default 10m."},
 		{Name: "codex_window_start_model", Type: pluginapi.ConfigFieldTypeString, Description: "Model for the unused Codex weekly safety request. Default gpt-6-luna."},
-		{Name: "live_auth_ids", Type: pluginapi.ConfigFieldTypeArray, Description: "Credential IDs allowed for Codex Live/Realtime voice traffic, in fill-first order. Alias: live_oauth_ids. Default empty: all available Codex OAuth credentials; if none, host built-in scheduler."},
+		{Name: "live_auth_ids", Type: pluginapi.ConfigFieldTypeArray, Description: "Credential IDs allowed for Codex Live/Realtime voice traffic, in fill-first order. Alias: live_oauth_ids. Default empty: all available Codex OAuth credentials in independently saved automatic Live order; if none, host built-in scheduler."},
 		{Name: "live_state_file", Type: pluginapi.ConfigFieldTypeString, Description: "Absolute path of a JSON file that keeps last-used Live picks and remembered Live usage-limit deadlines across reloads. Default empty: memory only."},
 		{Name: "live_access_log", Type: pluginapi.ConfigFieldTypeString, Description: "Absolute gin access-log path. A POST /v1/realtime/calls 429 after the last Live pick is remembered for 1h when Codex did not give resets_at. Default empty: do not scan logs."},
 		{Name: "fail_closed", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Reject a Live request when no configured live_auth_ids credential is available. Default true. Does not apply to the default available-Codex pool."},

@@ -4,7 +4,7 @@
 // plugin can be the only scheduler installed. A Live request is never answered by the
 // weekly-soonest ranking. With an explicit live_auth_ids allowlist, fill-first follows that
 // order. With no allowlist, available Codex OAuth credentials are used in host fill-first
-// order; if none are present or eligible, the request falls through to the host scheduler.
+// order at migration, then in its independent saved order; if none are present or eligible, the request falls through to the host scheduler.
 package live
 
 import (
@@ -57,8 +57,12 @@ const (
 // Config is the validated Live Voice configuration.
 type Config struct {
 	// AuthIDs is the optional allowlist of credential IDs Live traffic may use, in fill-first
-	// order. Empty means: use available Codex OAuth credentials in host fill-first order.
+	// order. Empty means: use available Codex OAuth credentials in independent fallback order.
 	AuthIDs []string
+	// FallbackOrder is an internal durable hashed identity order (not config or an allowlist).
+	FallbackOrder []string
+	// FallbackReady reports the latest priority-write barrier state.
+	FallbackReady bool
 	// Strategy orders the matching credentials: fill-first or round-robin.
 	Strategy string
 	// FailClosed rejects a Live request when no allowlisted credential is available, instead of
@@ -155,7 +159,24 @@ func (s *Selector) Configure(config Config) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	config.FallbackOrder = s.config.FallbackOrder
+	config.FallbackReady = s.config.FallbackReady
 	s.config = config
+}
+
+// SetFallbackOrder replaces only the internal automatic order.
+func (s *Selector) SetFallbackOrder(order []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.config.FallbackOrder = append([]string(nil), order...)
+	s.config.FallbackReady = len(order) > 0
+}
+
+// HoldFallbackOrder keeps the last good order but marks the write barrier unavailable.
+func (s *Selector) HoldFallbackOrder() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.config.FallbackReady = false
 }
 
 // Config returns the active configuration.
@@ -435,7 +456,7 @@ func ResolvePool(candidates []pluginapi.SchedulerAuthCandidate, config Config) R
 			Matching: orderByAllowlist(matching, config.AuthIDs),
 		}
 	}
-	matching := orderByHostFillFirst(liveCapableCandidates(candidates))
+	matching := orderByIndependentFallback(liveCapableCandidates(candidates), config.FallbackOrder)
 	ids := make([]string, 0, len(matching))
 	for _, candidate := range matching {
 		ids = append(ids, strings.TrimSpace(candidate.ID))

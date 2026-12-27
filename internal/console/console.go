@@ -350,6 +350,7 @@ type StatusView struct {
 type LiveView struct {
 	Enabled         bool            `json:"enabled"`
 	Source          string          `json:"source,omitempty"`
+	FallbackReady   bool            `json:"fallback_order_ready"`
 	Strategy        string          `json:"strategy"`
 	FailClosed      bool            `json:"fail_closed"`
 	PoolSize        int             `json:"pool_size"`
@@ -923,16 +924,17 @@ func (h *Handler) liveView(config live.Config, byProvider map[string][]pluginapi
 		strategy = live.DefaultStrategy
 	}
 	view := LiveView{
-		Enabled:    len(pool.IDs) > 0,
-		Source:     pool.Source,
-		Strategy:   strategy,
-		FailClosed: config.AllowlistConfigured() && config.FailClosed,
-		PoolSize:   len(pool.IDs),
-		Picks:      stats.Picks,
-		Rejects:    stats.Rejects,
-		LastAuthID: stats.LastAuthID,
-		Skips:      stats.Skips,
-		Decisions:  stats.Decisions,
+		Enabled:       len(pool.IDs) > 0,
+		Source:        pool.Source,
+		FallbackReady: config.FallbackReady,
+		Strategy:      strategy,
+		FailClosed:    config.AllowlistConfigured() && config.FailClosed,
+		PoolSize:      len(pool.IDs),
+		Picks:         stats.Picks,
+		Rejects:       stats.Rejects,
+		LastAuthID:    stats.LastAuthID,
+		Skips:         stats.Skips,
+		Decisions:     stats.Decisions,
 	}
 	if !stats.LastAt.IsZero() {
 		pickedAt := stats.LastAt.UTC()
