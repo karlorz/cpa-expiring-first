@@ -82,8 +82,8 @@ type balancePackage struct {
 type billingResourceAccount struct {
 	PackageName         string `json:"PackageName"`
 	CycleEndTime        string `json:"CycleEndTime"`
-	CapacitySize        int64  `json:"CapacitySize"`
-	CapacityRemain      int64  `json:"CapacityRemain"`
+	CapacitySize        *int64 `json:"CapacitySize"`
+	CapacityRemain      *int64 `json:"CapacityRemain"`
 	CapacityUsed        int64  `json:"CapacityUsed"`
 	CycleCapacitySize   int64  `json:"CycleCapacitySize"`
 	CycleCapacityRemain int64  `json:"CycleCapacityRemain"`
@@ -180,13 +180,20 @@ func packageRemainUsed(account billingResourceAccount) (remain, used, size int64
 		}
 		return remain, used, size
 	}
-	remain = account.CapacityRemain
+	remain = int64OrZero(account.CapacityRemain)
 	used = account.CapacityUsed
-	size = account.CapacitySize
+	size = int64OrZero(account.CapacitySize)
 	if used == 0 && size > remain {
 		used = size - remain
 	}
 	return remain, used, size
+}
+
+func int64OrZero(value *int64) int64 {
+	if value == nil {
+		return 0
+	}
+	return *value
 }
 
 func parseEnterpriseBalance(raw json.RawMessage) (balance, bool) {

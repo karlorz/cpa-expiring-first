@@ -16,13 +16,19 @@ import (
 const maxPersonalPackagePageSize = 100
 
 // PackageCredit is one personal credit package observed on WorkBuddy Global. ExpiresAt is zero
-// when the package expiry is missing or unparseable. Total is the package size when the meter
-// reported one; zero means the remaining percent cannot be computed.
+// when the package expiry is missing or unparseable. Remain/Total are packageRemainUsed ranking
+// inputs (CycleCapacity when CycleCapacitySize > 0, else Capacity). CapacityRemain,
+// CapacityTotal, and CapacityPresent are OAuth 资源包明细 display meters and are never ranking
+// inputs. Total is the ranking package size when the meter reported one; zero means the ranking
+// remaining percent cannot be computed.
 type PackageCredit struct {
-	Name      string
-	Remain    float64
-	Total     float64
-	ExpiresAt time.Time
+	Name            string
+	Remain          float64
+	Total           float64
+	ExpiresAt       time.Time
+	CapacityRemain  float64
+	CapacityTotal   float64
+	CapacityPresent bool
 }
 
 // GlobalPersonalPackages reads personal credit packages for a WorkBuddy Global credential from
@@ -158,15 +164,19 @@ func parseGlobalPackagesBody(raw []byte) ([]PackageCredit, error) {
 			return nil, fmt.Errorf("invalid meter capacity")
 		}
 		remain, _, size := packageRemainUsed(account)
+		capRemain, capSize, capPresent := packageCapacityRemainSize(account)
 		var expiresAt time.Time
 		if expSec := personalPackageExpiryUnix(account.CycleEndTime); expSec > 0 {
 			expiresAt = time.Unix(expSec, 0).UTC()
 		}
 		out = append(out, PackageCredit{
-			Name:      strings.TrimSpace(account.PackageName),
-			Remain:    float64(remain),
-			Total:     float64(size),
-			ExpiresAt: expiresAt,
+			Name:            strings.TrimSpace(account.PackageName),
+			Remain:          float64(remain),
+			Total:           float64(size),
+			ExpiresAt:       expiresAt,
+			CapacityRemain:  float64(capRemain),
+			CapacityTotal:   float64(capSize),
+			CapacityPresent: capPresent,
 		})
 	}
 	return out, nil
@@ -182,6 +192,24 @@ func rawJSONObject(raw []byte) (map[string]json.RawMessage, error) {
 		return nil, fmt.Errorf("decode json object failed")
 	}
 	return obj, nil
+}
+
+// packageCapacityRemainSize reads OAuth 资源包明细 Capacity remain/size. Present only when
+// both CapacitySize and CapacityRemain were explicit JSON numbers. Missing or null on
+// either field is not supplied. CycleCapacity is never Remaining.
+func packageCapacityRemainSize(account billingResourceAccount) (remain, size int64, present bool) {
+	if account.CapacitySize == nil || account.CapacityRemain == nil {
+		return 0, 0, false
+	}
+	size = *account.CapacitySize
+	remain = *account.CapacityRemain
+	if remain < 0 {
+		remain = 0
+	}
+	if remain > size {
+		remain = size
+	}
+	return remain, size, true
 }
 
 func personalPackageExpiryUnix(raw string) int64 {

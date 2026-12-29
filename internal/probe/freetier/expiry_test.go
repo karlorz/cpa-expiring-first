@@ -32,7 +32,7 @@ func expiryTestBody(t *testing.T, accounts []map[string]any) []byte {
 func TestGlobalPersonalPackagesUsesFixedGlobalMeter(t *testing.T) {
 	now := time.Date(2026, 12, 29, 3, 0, 0, 0, time.UTC)
 	body := expiryTestBody(t, []map[string]any{
-		{"PackageName": "Free Plan Subscription", "CycleCapacitySize": 500, "CycleCapacityRemain": 125, "CycleEndTime": "2027-01-05 12:00:00"},
+		{"PackageName": "Free Plan Subscription", "CapacitySize": 500, "CapacityRemain": 125, "CycleCapacitySize": 500, "CycleCapacityRemain": 125, "CycleEndTime": "2027-01-05 12:00:00"},
 		{"PackageName": "Check-in Bonus Credits", "CapacitySize": 100, "CapacityRemain": 40, "CycleEndTime": "2027-01-03 08:00:00"},
 	})
 	stub := &stubHTTP{serve: func(req host.HTTPRequest) (host.HTTPResponse, error) {
@@ -235,7 +235,105 @@ func TestParseGlobalPackagesBodyHandlesMissingExpiryAndClamps(t *testing.T) {
 	if errParse != nil || len(pkgs) != 2 {
 		t.Fatalf("pkgs=%v err=%v", pkgs, errParse)
 	}
-	if pkgs[0].Name != "Check-in Bonus Credits" || pkgs[0].Remain != 100 || !pkgs[0].ExpiresAt.IsZero() {
-		t.Fatalf("pkg[0] = %+v, want trimmed name, clamped remain 100, zero expiry", pkgs[0])
+	if pkgs[0].Name != "Check-in Bonus Credits" || pkgs[0].Remain != 100 || pkgs[0].Total != 100 || pkgs[0].CapacityPresent || !pkgs[0].ExpiresAt.IsZero() {
+		t.Fatalf("pkg[0] = %+v, want trimmed name, clamped ranking remain 100, no Capacity display, zero expiry", pkgs[0])
+	}
+	if pkgs[1].Remain != 80 || pkgs[1].Total != 100 || pkgs[1].CapacityRemain != 80 || pkgs[1].CapacityTotal != 100 || !pkgs[1].CapacityPresent {
+		t.Fatalf("pkg[1] = %+v, want Bonus Pack ranking and display 80/100", pkgs[1])
+	}
+}
+
+func TestParseGlobalPackagesBodyKeepsCycleRankingAndCapacityDisplay(t *testing.T) {
+	body := expiryTestBody(t, []map[string]any{
+		{
+			"PackageName": "Free Plan Subscription", "CycleCapacitySize": 25, "CycleCapacityRemain": 0, "CycleCapacityUsed": 25,
+			"CapacitySize": 100, "CapacityRemain": 79, "CycleEndTime": "2027-01-05 12:00:00",
+		},
+		{
+			"PackageName": "Check-in Bonus Credits", "CycleCapacitySize": 25, "CycleCapacityRemain": 0, "CycleCapacityUsed": 25,
+			"CapacitySize": 425, "CapacityRemain": 45, "CycleEndTime": "2027-01-05 12:00:00",
+		},
+		{
+			"PackageName": "Bonus Pack", "CycleCapacitySize": 30, "CycleCapacityRemain": 0, "CycleCapacityUsed": 30,
+			"CapacitySize": 480, "CapacityRemain": 450, "CycleEndTime": "2027-01-05 12:00:00",
+		},
+	})
+	pkgs, errParse := parseGlobalPackagesBody(body)
+	if errParse != nil {
+		t.Fatal(errParse)
+	}
+	if len(pkgs) != 3 {
+		t.Fatalf("packages = %+v", pkgs)
+	}
+	if pkgs[0].Remain != 0 || pkgs[0].Total != 25 {
+		t.Fatalf("FPS ranking = %+v, want CycleCapacity 0/25", pkgs[0])
+	}
+	if pkgs[0].CapacityRemain != 79 || pkgs[0].CapacityTotal != 100 || !pkgs[0].CapacityPresent {
+		t.Fatalf("FPS display = %+v, want Capacity 79/100", pkgs[0])
+	}
+	if pkgs[1].Remain != 0 || pkgs[1].Total != 25 || pkgs[1].CapacityRemain != 45 || pkgs[1].CapacityTotal != 425 {
+		t.Fatalf("Check-in = %+v, want ranking 0/25 display 45/425", pkgs[1])
+	}
+	if pkgs[2].Remain != 0 || pkgs[2].Total != 30 || pkgs[2].CapacityRemain != 450 || pkgs[2].CapacityTotal != 480 {
+		t.Fatalf("Bonus Pack = %+v, want ranking 0/30 display 450/480", pkgs[2])
+	}
+}
+
+func TestParseGlobalPackagesBodyCapacityMissingNullVsExplicitZero(t *testing.T) {
+	omittedRemain := expiryTestBody(t, []map[string]any{
+		{"PackageName": "Free Plan Subscription", "CapacitySize": 100, "CycleCapacitySize": 25, "CycleCapacityRemain": 10, "CycleEndTime": "2027-01-05 12:00:00"},
+	})
+	pkgs, errParse := parseGlobalPackagesBody(omittedRemain)
+	if errParse != nil || len(pkgs) != 1 {
+		t.Fatalf("omitted remain: pkgs=%v err=%v", pkgs, errParse)
+	}
+	if pkgs[0].CapacityPresent || pkgs[0].CapacityRemain != 0 || pkgs[0].CapacityTotal != 0 {
+		t.Fatalf("omitted CapacityRemain = %+v, want present=false not 0/100", pkgs[0])
+	}
+	if pkgs[0].Remain != 10 || pkgs[0].Total != 25 {
+		t.Fatalf("omitted remain ranking = %+v, want CycleCapacity 10/25", pkgs[0])
+	}
+
+	nullRemain := []byte(`{"code":0,"data":{"Response":{"Data":{"Accounts":[{"PackageName":"Free Plan Subscription","CapacitySize":100,"CapacityRemain":null}]}}}}`)
+	pkgs, errParse = parseGlobalPackagesBody(nullRemain)
+	if errParse != nil || len(pkgs) != 1 || pkgs[0].CapacityPresent {
+		t.Fatalf("null CapacityRemain = %+v err=%v, want present=false", pkgs, errParse)
+	}
+
+	nullSize := []byte(`{"code":0,"data":{"Response":{"Data":{"Accounts":[{"PackageName":"Free Plan Subscription","CapacitySize":null,"CapacityRemain":0}]}}}}`)
+	pkgs, errParse = parseGlobalPackagesBody(nullSize)
+	if errParse != nil || len(pkgs) != 1 || pkgs[0].CapacityPresent {
+		t.Fatalf("null CapacitySize = %+v err=%v, want present=false", pkgs, errParse)
+	}
+
+	explicitZero := expiryTestBody(t, []map[string]any{
+		{"PackageName": "Free Plan Subscription", "CapacitySize": 100, "CapacityRemain": 0},
+	})
+	pkgs, errParse = parseGlobalPackagesBody(explicitZero)
+	if errParse != nil || len(pkgs) != 1 {
+		t.Fatalf("explicit 0: pkgs=%v err=%v", pkgs, errParse)
+	}
+	if !pkgs[0].CapacityPresent || pkgs[0].CapacityRemain != 0 || pkgs[0].CapacityTotal != 100 {
+		t.Fatalf("explicit CapacityRemain 0 = %+v, want present 0/100", pkgs[0])
+	}
+}
+
+func TestParseGlobalPackagesBodyCycleCapacityOnlyIsNotSupplied(t *testing.T) {
+	body := expiryTestBody(t, []map[string]any{
+		{"PackageName": "Free Plan Subscription", "CycleCapacitySize": 25, "CycleCapacityRemain": 0, "CycleCapacityUsed": 25},
+		{"PackageName": "Bonus Pack", "CycleCapacitySize": 30, "CycleCapacityRemain": 0},
+	})
+	pkgs, errParse := parseGlobalPackagesBody(body)
+	if errParse != nil || len(pkgs) != 2 {
+		t.Fatalf("pkgs=%v err=%v", pkgs, errParse)
+	}
+	if pkgs[0].Remain != 0 || pkgs[0].Total != 25 {
+		t.Fatalf("CycleCapacity-only FPS ranking = %+v, want 0/25", pkgs[0])
+	}
+	if pkgs[0].CapacityPresent || pkgs[0].CapacityRemain != 0 || pkgs[0].CapacityTotal != 0 {
+		t.Fatalf("CycleCapacity-only FPS display = %+v, want CapacityPresent=false", pkgs[0])
+	}
+	if pkgs[1].CapacityPresent || pkgs[1].CapacityRemain != 0 || pkgs[1].CapacityTotal != 0 {
+		t.Fatalf("CycleCapacity-only Bonus Pack = %+v, want CapacityPresent=false", pkgs[1])
 	}
 }

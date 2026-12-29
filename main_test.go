@@ -351,6 +351,9 @@ func wbMainMeterBody(t *testing.T, packName string, remain int64, exp time.Time)
 				"Data": map[string]any{
 					"Accounts": []map[string]any{{
 						"PackageName":         packName,
+						"CapacitySize":        1000,
+						"CapacityRemain":      remain,
+						"CapacityUsed":        1000 - remain,
 						"CycleCapacitySize":   1000,
 						"CycleCapacityRemain": remain,
 						"CycleEndTime":        exp.In(loc).Format("2006-01-02 15:04:05"),

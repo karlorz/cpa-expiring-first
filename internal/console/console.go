@@ -386,13 +386,18 @@ type WorkBuddyAccountView struct {
 	State             string                 `json:"state"`
 }
 
-// WorkBuddyPackageView is one Remaining-column bar. The ranking package is still
-// remain / remaining_percent on WorkBuddyAccountView; Bonus Pack is display-only.
+// WorkBuddyPackageView is one Remaining-column bar. Remain/Total are OAuth
+// 资源包明细 Capacity remain/size. Present is false when that meter was not
+// supplied; missing is distinct from a verified empty remain of 0. Bonus Pack
+// is display-only and never a ranking target. The ranking package is still
+// remain / remaining_percent on WorkBuddyAccountView.
 type WorkBuddyPackageView struct {
 	Name         string     `json:"name"`
 	Remain       float64    `json:"remain"`
 	Total        float64    `json:"total"`
 	RemainingPct float64    `json:"remaining_percent"`
+	Present      bool       `json:"present"`
+	DisplayOnly  bool       `json:"display_only"`
 	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
 }
 
@@ -814,10 +819,14 @@ func workBuddyPackageViews(obs probe.WorkBuddyObservation) []WorkBuddyPackageVie
 	out := make([]WorkBuddyPackageView, 0, len(packages))
 	for _, pkg := range packages {
 		view := WorkBuddyPackageView{
-			Name:         pkg.Name,
-			Remain:       pkg.Remain,
-			Total:        pkg.Total,
-			RemainingPct: probe.WorkBuddyRemainingPercent(pkg.Remain, pkg.Total),
+			Name:        pkg.Name,
+			Remain:      pkg.CapacityRemain,
+			Total:       pkg.CapacityTotal,
+			Present:     pkg.CapacityPresent,
+			DisplayOnly: workBuddyPackageDisplayOnly(pkg.Name),
+		}
+		if pkg.CapacityPresent {
+			view.RemainingPct = probe.WorkBuddyRemainingPercent(pkg.CapacityRemain, pkg.CapacityTotal)
 		}
 		if !pkg.ExpiresAt.IsZero() {
 			expiresAt := pkg.ExpiresAt.UTC()
@@ -826,6 +835,10 @@ func workBuddyPackageViews(obs probe.WorkBuddyObservation) []WorkBuddyPackageVie
 		out = append(out, view)
 	}
 	return out
+}
+
+func workBuddyPackageDisplayOnly(name string) bool {
+	return strings.EqualFold(strings.TrimSpace(name), "Bonus Pack")
 }
 
 func workBuddyPackageShort(name string) string {

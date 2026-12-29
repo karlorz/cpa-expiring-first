@@ -1,3 +1,9 @@
+## v0.3.41
+
+- WorkBuddy Global Remaining bars use OAuth 资源包明细 **Capacity remain/size** when `CapacitySize > 0`. CycleCapacity (25/30) is never shown as Remaining. Duplicate same-name display rows keep the largest CapacitySize, then the largest remain (Check-in 55/425 over 0/25). Ranking, picks, and fill-first 100/99/98 stay on v0.3.40 `packageRemainUsed` Remain/Total (CycleCapacity when `CycleCapacitySize > 0`).
+- Missing packages are JSON `present: false` with UI **Not supplied**. Capacity display is present only when both `CapacitySize` and `CapacityRemain` are explicit numbers; omitted or JSON null remain/size is never 0/100. Explicit `CapacityRemain: 0` with `CapacitySize: 100` is verified empty. Bonus Pack is `display_only: true` with a display-only chip and a slate/muted bar. Warn/amber is only for ranked Free Plan Subscription or Check-in Bonus Credits at ≤15% left.
+- Console copy stays on the existing WorkBuddy table: remain / size primary, % secondary (`79 / 100 · 79% left`). Narrow view uses stacked account cards so remain/size does not clip. Ranking, next-pick, and fill-first integers stay on Free Plan Subscription and Check-in Bonus Credits only.
+
 ## v0.3.40
 
 - WorkBuddy Global Remaining shows three stacked bars in this order: **Free Plan Subscription**, **Check-in Bonus Credits**, then **Bonus Pack** (display only). Each bar is a short label, `N% left`, and the existing usage bar (warn at ≤25%; empty/muted at 0 remain or when the package is absent). Ranking, next-pick, and fill-first integers stay on Free Plan Subscription and Check-in Bonus Credits only; a huge Bonus Pack remaining does not change eligibility or 100/99/98.
