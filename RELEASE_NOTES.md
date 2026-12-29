@@ -1,3 +1,9 @@
+## v0.3.42
+
+- WorkBuddy Global Remaining bars are that account's OAuth 资源包明细 Capacity remain/size. Each observation keeps its own `Packages` copy from that credential's meter `Accounts[]`; ranking no longer shares or overwrites those slices. Duplicate same-name display rows still keep the largest CapacitySize **within that observation only**.
+- If the meter still returns the same Capacity remain/size for every token while CycleCapacity ranking remain/total differ, Remaining is **Not supplied** on each row. Remaining is never copied from another AuthID and never filled from ranking remain/total.
+- Compact WorkBuddy Global card: remain/size primary, % secondary, Bonus Pack display-only chip, missing vs verified 0, amber only for ranked FPS/Check-in ≤15%. Narrow/mobile stacks account cards and Remaining labels so remain/size does not clip. Desktop rows are tighter. Ranking, picks, fill-first 100/99/98, and `PatchPriority` stay on v0.3.40 `packageRemainUsed` CycleCapacity.
+
 ## v0.3.41
 
 - WorkBuddy Global Remaining bars use OAuth 资源包明细 **Capacity remain/size** when `CapacitySize > 0`. CycleCapacity (25/30) is never shown as Remaining. Duplicate same-name display rows keep the largest CapacitySize, then the largest remain (Check-in 55/425 over 0/25). Ranking, picks, and fill-first 100/99/98 stay on v0.3.40 `packageRemainUsed` Remain/Total (CycleCapacity when `CycleCapacitySize > 0`).

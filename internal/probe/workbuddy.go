@@ -327,7 +327,10 @@ func (w *Worker) WorkBuddyObservations() []WorkBuddyObservation {
 		return nil
 	}
 	out := make([]WorkBuddyObservation, len(w.workbuddyObservations))
-	copy(out, w.workbuddyObservations)
+	for i, observation := range w.workbuddyObservations {
+		observation.Packages = cloneWorkBuddyPackages(observation.Packages)
+		out[i] = observation
+	}
 	return out
 }
 
@@ -458,7 +461,7 @@ func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, 
 		if len(remaining) == 0 {
 			continue
 		}
-		next[outcome.id] = workBuddyGlobalEntry{observedAt: outcome.observedAt, packages: remaining}
+		next[outcome.id] = workBuddyGlobalEntry{observedAt: outcome.observedAt, packages: cloneWorkBuddyPackages(remaining)}
 	}
 	return next, observations
 }
@@ -474,7 +477,7 @@ func workBuddyObservationFromPackages(id string, observedAt time.Time, packages 
 		ExpiresAt:   pkg.ExpiresAt,
 		Eligible:    eligible,
 		Priority:    priority,
-		Packages:    workBuddyConsoleNamedPackages(packages),
+		Packages:    cloneWorkBuddyPackages(workBuddyConsoleNamedPackages(packages)),
 	}
 }
 

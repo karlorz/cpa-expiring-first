@@ -125,17 +125,23 @@ const StatusHTML = `<!doctype html>
   #workbuddy-global tr.wb-next, #workbuddy-global .account-card.wb-next { background: var(--highlight); }
   #workbuddy-global tr.wb-exhausted, #workbuddy-global .account-card.wb-exhausted { color: var(--text-muted); }
   #workbuddy-global .expires { color: var(--warning); font-weight: 600; }
-  #workbuddy-global .wb-remain { margin-top: 0.45rem; min-width: 0; }
-  #workbuddy-global .wb-remain:first-child { margin-top: 0; }
-  #workbuddy-global .wb-remain-label { display: flex; justify-content: space-between; gap: 0.5rem; align-items: baseline; font-size: 0.72rem; color: var(--text-muted); min-width: 0; }
-  #workbuddy-global .wb-remain-name { display: flex; flex-wrap: wrap; gap: 0.25rem; align-items: center; min-width: 0; }
+  #workbuddy-global th, #workbuddy-global td { padding: 0.28rem 0.4rem; }
+  #workbuddy-accounts .table-wrap table { min-width: 0; }
+  #workbuddy-global .wb-remain-stack { display: flex; flex-direction: column; gap: 0.18rem; min-width: 0; }
+  #workbuddy-global .wb-remain { margin-top: 0; min-width: 0; }
+  #workbuddy-global .wb-remain-label { display: flex; justify-content: space-between; gap: 0.35rem; align-items: baseline; font-size: 0.7rem; color: var(--text-muted); min-width: 0; }
+  #workbuddy-global .wb-remain-name { display: flex; flex-wrap: wrap; gap: 0.2rem; align-items: center; min-width: 0; }
   #workbuddy-global .wb-remain-value { overflow-wrap: anywhere; text-align: right; font-variant-numeric: tabular-nums; white-space: normal; }
   #workbuddy-global .wb-remain.missing .wb-remain-label { opacity: 0.85; }
   #workbuddy-global .wb-remain.missing .bar { background: repeating-linear-gradient(-45deg, var(--surface-subtle) 0 4px, transparent 4px 8px); border: 1px dashed var(--border); }
   #workbuddy-global .wb-remain.display-only .bar span { background: #64748b; opacity: 0.55; }
-  #workbuddy-global .wb-remain .bar { min-width: 0; }
+  #workbuddy-global .wb-remain .bar { min-width: 0; height: 6px; }
   .bar span.muted { background: transparent; }
   #workbuddy-accounts .account-card .wb-remain-label { flex-wrap: wrap; }
+  @media (max-width: 720px) {
+    #workbuddy-global .wb-remain-label { flex-direction: column; align-items: flex-start; gap: 0.1rem; }
+    #workbuddy-global .wb-remain-value { text-align: left; }
+  }
   @media (prefers-color-scheme: dark) {
     .pill.expiry, .pill.next { background: #1e3a5f; color: #93c5fd; }
   }
@@ -173,7 +179,7 @@ const StatusHTML = `<!doctype html>
       <div>
         <h2>WorkBuddy Global <span class="pill expiry">expiry-first</span></h2>
         <p class="muted">Single-provider picks, ranked by applied fill-first / usage queue of remaining <strong>Free Plan Subscription</strong> or <strong>Check-in Bonus Credits</strong>. Remaining shows those two plus <strong>Bonus Pack</strong> (display only).</p>
-        <p class="muted">Remaining is OAuth 资源包明细 Capacity remain/size.</p>
+        <p class="muted">Remaining is that account's OAuth 资源包明细 Capacity remain/size.</p>
       </div>
       <div class="pill info">freetier / workbuddyglobal · in-memory snapshot</div>
     </div>
@@ -859,7 +865,7 @@ const StatusHTML = `<!doctype html>
   }
 
   function workBuddyRemainingCell(account) {
-    var box = el('div', 'usage');
+    var box = el('div', 'usage wb-remain-stack');
     var byName = {};
     (account.packages || []).forEach(function (pkg) {
       var key = String(pkg && pkg.name ? pkg.name : '').toLowerCase().replace(/^\s+|\s+$/g, '');

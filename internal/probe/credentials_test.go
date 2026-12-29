@@ -13,6 +13,14 @@ func TestParseAuthMaterialWorkBuddyNested(t *testing.T) {
 	}
 }
 
+func TestParseAuthMaterialWorkBuddyNestedAuthUID(t *testing.T) {
+	raw := json.RawMessage(`{"vendor":"workbuddyglobal","auth":{"accessToken":"at","uid":"auth-uid","domain":"www.workbuddy.ai"}}`)
+	got := parseAuthMaterial(raw)
+	if got.UID != "auth-uid" || got.UserID != "auth-uid" {
+		t.Fatalf("nested auth uid = %+v, want auth-uid", got)
+	}
+}
+
 func TestParseAuthMaterialWorkBuddyTopLevelVendorAndRealm(t *testing.T) {
 	raw := json.RawMessage(`{"vendor":" workbuddyglobal ","realm":"global","access_token":"tok","domain":"www.workbuddy.ai"}`)
 	got := parseAuthMaterial(raw)

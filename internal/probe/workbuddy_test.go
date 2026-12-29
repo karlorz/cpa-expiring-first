@@ -817,6 +817,128 @@ func TestWorkBuddyOmittedCapacityRemainIsNotSuppliedExplicitZeroIsPresent(t *tes
 	}
 }
 
+func TestWorkBuddyPerAccountCapacityBarsAfterRankAndProbe(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	end := now.Add(48 * time.Hour).In(wbTestCST).Format("2006-01-02 15:04:05")
+	bodies := map[string][]byte{}
+	uids := map[string]string{}
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}}
+	addAccount := func(id, uid string, packs []map[string]any) {
+		file, raw := wbCredentialFile(id, "freetier", map[string]any{
+			"vendor": "workbuddyglobal", "access_token": "tok-" + id, "uid": uid, "domain": "www.workbuddy.ai",
+		})
+		fake.files = append(fake.files, file)
+		fake.auth[file.AuthIndex] = raw
+		bodies[file.AuthIndex] = wbMeterBody(t, packs)
+		uids[file.AuthIndex] = uid
+	}
+	fake.setServe(func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		token := strings.TrimPrefix(wbHeader(req.Headers, "Authorization"), "Bearer ")
+		if token == "" || req.AuthIndex == "" {
+			t.Errorf("probe missing AuthIndex or Bearer: authIndex=%q token=%q", req.AuthIndex, token)
+		}
+		if got := wbHeader(req.Headers, "X-User-Id"); got != uids[req.AuthIndex] {
+			t.Errorf("X-User-Id = %q, want %q for %s", got, uids[req.AuthIndex], req.AuthIndex)
+		}
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: bodies[req.AuthIndex]}, nil
+	})
+	addAccount("used-fps.json", "uid-used", []map[string]any{
+		{
+			"PackageName": "Free Plan Subscription", "CycleEndTime": end,
+			"CycleCapacitySize": 100, "CycleCapacityRemain": 79, "CycleCapacityUsed": 21,
+			"CapacitySize": 100, "CapacityRemain": 79,
+		},
+	})
+	addAccount("empty-fps.json", "uid-empty", []map[string]any{
+		{
+			"PackageName": "Free Plan Subscription", "CycleEndTime": end,
+			"CycleCapacitySize": 25, "CycleCapacityRemain": 25, "CycleCapacityUsed": 0,
+			"CapacitySize": 100, "CapacityRemain": 0,
+		},
+		{
+			"PackageName": "Check-in Bonus Credits", "CycleEndTime": end,
+			"CycleCapacitySize": 25, "CycleCapacityRemain": 25, "CycleCapacityUsed": 0,
+			"CapacitySize": 25, "CapacityRemain": 25,
+		},
+	})
+	worker := NewWorker(router.NewMemoryQuota())
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nprefer_used: true\nwrite_priorities: false\n"))
+	worker.Refresh(context.Background(), fake)
+	obs := worker.WorkBuddyObservations()
+	if len(obs) != 2 {
+		t.Fatalf("obs = %+v", obs)
+	}
+	if len(obs[0].Packages) > 0 && len(obs[1].Packages) > 0 && &obs[0].Packages[0] == &obs[1].Packages[0] {
+		t.Fatal("WorkBuddyObservations used one cloned Packages array for every account")
+	}
+	ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, true)
+	if ranked[0].Observation.AuthID != "used-fps.json" || ranked[0].FillFirst != 100 {
+		t.Fatalf("row 1 = %+v, want used FPS fill-first 100", ranked[0])
+	}
+	if ranked[1].Observation.AuthID != "empty-fps.json" || ranked[1].FillFirst != 99 {
+		t.Fatalf("row 2 = %+v, want unused Check-in fill-first 99", ranked[1])
+	}
+	usedBars := WorkBuddyConsolePackages(ranked[0].Observation)
+	emptyBars := WorkBuddyConsolePackages(ranked[1].Observation)
+	if usedBars[0].Remain != 79 || usedBars[0].Total != 100 || !usedBars[0].CapacityPresent {
+		t.Fatalf("used Remaining = %+v, want 79/100", usedBars[0])
+	}
+	if emptyBars[0].Remain != 0 || emptyBars[0].Total != 100 || !emptyBars[0].CapacityPresent {
+		t.Fatalf("empty Remaining = %+v, want 0/100 present", emptyBars[0])
+	}
+}
+
+func TestWorkBuddyIdenticalMeterCapacityIsNotSuppliedPerRow(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	end := now.Add(48 * time.Hour).In(wbTestCST).Format("2006-01-02 15:04:05")
+	bodies := map[string][]byte{}
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}}
+	addAccount := func(id string, cycleRemain, cycleSize int64) {
+		file, raw := wbCredentialFile(id, "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-" + id, "domain": "www.workbuddy.ai"})
+		fake.files = append(fake.files, file)
+		fake.auth[file.AuthIndex] = raw
+		bodies[file.AuthIndex] = wbMeterBody(t, []map[string]any{
+			{
+				"PackageName": "Free Plan Subscription", "CycleEndTime": end,
+				"CycleCapacitySize": cycleSize, "CycleCapacityRemain": cycleRemain, "CycleCapacityUsed": cycleSize - cycleRemain,
+				"CapacitySize": 100, "CapacityRemain": 100,
+			},
+			{
+				"PackageName": "Check-in Bonus Credits", "CycleEndTime": end,
+				"CycleCapacitySize": 25, "CycleCapacityRemain": 0, "CycleCapacityUsed": 25,
+				"CapacitySize": 75, "CapacityRemain": 0,
+			},
+			{
+				"PackageName": "Bonus Pack", "CycleEndTime": end,
+				"CycleCapacitySize": 30, "CycleCapacityRemain": 30, "CycleCapacityUsed": 0,
+				"CapacitySize": 30, "CapacityRemain": 30,
+			},
+		})
+	}
+	fake.setServe(func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: bodies[req.AuthIndex]}, nil
+	})
+	addAccount("used.json", 79, 100)
+	addAccount("exhausted.json", 0, 100)
+	worker := NewWorker(router.NewMemoryQuota())
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nprefer_used: true\nwrite_priorities: false\n"))
+	worker.Refresh(context.Background(), fake)
+	obs := worker.WorkBuddyObservations()
+	ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, true)
+	if ranked[0].Observation.AuthID != "used.json" || ranked[0].FillFirst != 100 || ranked[0].Observation.Remain != 79 {
+		t.Fatalf("ranking = %+v, want used 79/100 fill-first 100", ranked[0])
+	}
+	if ranked[1].Eligible || ranked[1].FillFirst != 0 {
+		t.Fatalf("exhausted = %+v, want fill-first 0", ranked[1])
+	}
+	for _, row := range ranked {
+		bars := WorkBuddyConsolePackages(row.Observation)
+		if bars[0].CapacityPresent || bars[0].Remain != 0 || bars[0].Total != 0 {
+			t.Fatalf("%s Remaining = %+v, want Not supplied not cloned 100/100", row.Observation.AuthID, bars[0])
+		}
+	}
+}
+
 func TestWorkBuddyPickAdvancesAfterPackageExpiry(t *testing.T) {
 	now := time.Now().UTC()
 	worker := NewWorker(router.NewMemoryQuota())
