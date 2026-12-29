@@ -66,3 +66,64 @@ func TestWorkBuddyRankPackagePrefersFPSOverEarlierCheckin(t *testing.T) {
 		t.Fatalf("rank package = %+v %v, want FPS", pkg, ok)
 	}
 }
+
+func TestRankWorkBuddyIgnoresHugeBonusPackForUsedFPS(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	expiry := now.Add(48 * time.Hour)
+	obs := []WorkBuddyObservation{
+		{
+			AuthID: "bonus-heavy.json", ObservedAt: now, PackageName: "Check-in Bonus Credits",
+			Remain: 100, Total: 100, ExpiresAt: expiry, Eligible: true,
+			Packages: []freetier.PackageCredit{
+				{Name: "Bonus Pack", Remain: 99999, Total: 99999, ExpiresAt: now.Add(time.Minute)},
+				{Name: "Check-in Bonus Credits", Remain: 100, Total: 100, ExpiresAt: expiry},
+			},
+		},
+		{
+			AuthID: "used-fps.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 40, Total: 100, ExpiresAt: expiry, Eligible: true,
+			Packages: []freetier.PackageCredit{
+				{Name: "Free Plan Subscription", Remain: 40, Total: 100, ExpiresAt: expiry},
+				{Name: "Bonus Pack", Remain: 1, Total: 100, ExpiresAt: expiry},
+			},
+		},
+	}
+	ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, true)
+	if len(ranked) != 2 {
+		t.Fatalf("ranked = %+v", ranked)
+	}
+	if ranked[0].Observation.AuthID != "used-fps.json" || ranked[0].FillFirst != 100 || !ranked[0].Eligible {
+		t.Fatalf("row 1 = %+v, want used FPS fill-first 100 despite huge Bonus Pack", ranked[0])
+	}
+	if ranked[1].Observation.AuthID != "bonus-heavy.json" || ranked[1].FillFirst != 99 {
+		t.Fatalf("row 2 = %+v, want unused Check-in fill-first 99", ranked[1])
+	}
+}
+
+func TestWorkBuddyConsolePackagesAlwaysThreeBars(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	obs := WorkBuddyObservation{
+		AuthID: "wb.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+		Remain: 40, Total: 100, ExpiresAt: now.Add(time.Hour),
+		Packages: []freetier.PackageCredit{
+			{Name: " Bonus Pack ", Remain: 80, Total: 100, ExpiresAt: now.Add(2 * time.Hour)},
+			{Name: "Free Plan Subscription", Remain: 40, Total: 100, ExpiresAt: now.Add(time.Hour)},
+		},
+	}
+	bars := WorkBuddyConsolePackages(obs)
+	if len(bars) != 3 {
+		t.Fatalf("bars = %+v, want 3", bars)
+	}
+	if bars[0].Name != "Free Plan Subscription" || bars[0].Remain != 40 || bars[0].Total != 100 {
+		t.Fatalf("FPS bar = %+v", bars[0])
+	}
+	if bars[1].Name != "Check-in Bonus Credits" || bars[1].Remain != 0 || bars[1].Total != 0 {
+		t.Fatalf("absent Check-in bar = %+v, want 0 remain/total", bars[1])
+	}
+	if bars[2].Name != "Bonus Pack" || bars[2].Remain != 80 || bars[2].Total != 100 {
+		t.Fatalf("Bonus Pack bar = %+v", bars[2])
+	}
+	if WorkBuddyRemainingPercent(bars[2].Remain, bars[2].Total) != 80 {
+		t.Fatalf("Bonus Pack remaining percent = %v, want 80", WorkBuddyRemainingPercent(bars[2].Remain, bars[2].Total))
+	}
+}

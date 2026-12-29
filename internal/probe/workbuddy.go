@@ -55,11 +55,17 @@ func (o WorkBuddyObservation) Qualifies(now time.Time, maxAge time.Duration) boo
 
 // RemainingPercent is remain/total as a 0–100 percentage for the console bar.
 func (o WorkBuddyObservation) RemainingPercent() float64 {
-	if o.Remain <= 0 || math.IsNaN(o.Remain) {
+	return WorkBuddyRemainingPercent(o.Remain, o.Total)
+}
+
+// WorkBuddyRemainingPercent is remain/total as a 0–100 percentage. A missing or
+// zero remain is 0%; a positive remain with no total is 100%.
+func WorkBuddyRemainingPercent(remain, total float64) float64 {
+	if remain <= 0 || math.IsNaN(remain) {
 		return 0
 	}
-	if o.Total > 0 && !math.IsNaN(o.Total) {
-		pct := o.Remain / o.Total * 100
+	if total > 0 && !math.IsNaN(total) {
+		pct := remain / total * 100
 		if pct > 100 {
 			return 100
 		}
@@ -277,6 +283,10 @@ func workBuddyTargetPackage(name string) bool {
 	}
 }
 
+func workBuddyConsolePackage(name string) bool {
+	return workBuddyTargetPackage(name) || strings.EqualFold(strings.TrimSpace(name), "Bonus Pack")
+}
+
 func workBuddyTargetExpiries(packages []freetier.PackageCredit, now time.Time) []time.Time {
 	var expiries []time.Time
 	for _, pkg := range workBuddyQualifyingPackages(packages, now) {
@@ -464,7 +474,7 @@ func workBuddyObservationFromPackages(id string, observedAt time.Time, packages 
 		ExpiresAt:   pkg.ExpiresAt,
 		Eligible:    eligible,
 		Priority:    priority,
-		Packages:    workBuddyTargetNamedPackages(packages),
+		Packages:    workBuddyConsoleNamedPackages(packages),
 	}
 }
 

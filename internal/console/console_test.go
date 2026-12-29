@@ -12,6 +12,7 @@ import (
 
 	"github.com/karlorz/cpa-expiring-first/internal/live"
 	"github.com/karlorz/cpa-expiring-first/internal/probe"
+	"github.com/karlorz/cpa-expiring-first/internal/probe/freetier"
 	"github.com/karlorz/cpa-expiring-first/internal/router"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
@@ -1324,6 +1325,119 @@ func TestStatusViewWorkBuddyGlobalUsedFPSBeforeUnusedCheckin(t *testing.T) {
 	}
 	if wb.Accounts[1].AuthID != "unused-checkin.json" || wb.Accounts[1].FillFirst != 99 {
 		t.Fatalf("second = %+v, want unused Check-in prio 99", wb.Accounts[1])
+	}
+}
+
+func TestStatusViewWorkBuddyRemainingBarsIncludeBonusPack(t *testing.T) {
+	handler, sources := newTestHandler()
+	expiry := now.Add(48 * time.Hour)
+	sources.workbuddyObs = []probe.WorkBuddyObservation{
+		{
+			AuthID: "used-fps.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 40, Total: 100, ExpiresAt: expiry, Eligible: true,
+			Packages: []freetier.PackageCredit{
+				{Name: "Free Plan Subscription", Remain: 40, Total: 100, ExpiresAt: expiry},
+				{Name: "Bonus Pack", Remain: 80, Total: 100, ExpiresAt: expiry},
+			},
+		},
+		{
+			AuthID: "bonus-heavy.json", ObservedAt: now, PackageName: "Check-in Bonus Credits",
+			Remain: 100, Total: 100, ExpiresAt: expiry, Eligible: true,
+			Packages: []freetier.PackageCredit{
+				{Name: "Check-in Bonus Credits", Remain: 100, Total: 100, ExpiresAt: expiry},
+				{Name: "Bonus Pack", Remain: 9999, Total: 9999, ExpiresAt: expiry},
+			},
+		},
+	}
+	view := handler.statusView(context.Background())
+	wb := view.WorkBuddyGlobal
+	if wb.NextPick == nil || wb.NextPick.AuthID != "used-fps.json" {
+		t.Fatalf("next pick = %+v, want used FPS despite huge Bonus Pack", wb.NextPick)
+	}
+	if len(wb.Accounts) != 2 || wb.Accounts[0].AuthID != "used-fps.json" || wb.Accounts[0].Package != "Free Plan Subscription" {
+		t.Fatalf("package column = %+v, want ranking FPS", wb.Accounts)
+	}
+	if wb.Accounts[0].Remain != 40 || wb.Accounts[0].RemainingPct != 40 {
+		t.Fatalf("ranking remain fields = %+v, want FPS 40", wb.Accounts[0])
+	}
+	assertRemainingBars(t, wb.Accounts[0].Packages, 40, 0, 80)
+	assertRemainingBars(t, wb.Accounts[1].Packages, 0, 100, 9999)
+	if wb.Accounts[0].Packages[2].RemainingPct != 80 || wb.Accounts[0].Packages[2].Total != 100 {
+		t.Fatalf("Bonus Pack bar = %+v, want remain 80 total 100", wb.Accounts[0].Packages[2])
+	}
+
+	resp, errHandle := handler.Handle(context.Background(), pluginapi.ManagementRequest{
+		Method: http.MethodGet,
+		Path:   "/v0/resource/plugins/expiring-first/data",
+	})
+	if errHandle != nil {
+		t.Fatal(errHandle)
+	}
+	body := string(resp.Body)
+	if !strings.Contains(body, `"packages"`) || !strings.Contains(body, `"Bonus Pack"`) || !strings.Contains(body, `"remain":80`) {
+		t.Fatalf("/data missing remaining bars: %s", resp.Body)
+	}
+
+	fn := workBuddyRemainingCellJS()
+	if !strings.Contains(fn, "workBuddyBarNames") || !strings.Contains(fn, "['Free Plan Subscription', 'Check-in Bonus Credits', 'Bonus Pack']") {
+		t.Fatal("HTML remaining cell does not render three stacked bars")
+	}
+	if strings.Contains(fn, "account.remaining_percent") {
+		t.Fatal("remaining cell still uses a single ranking remaining_percent bar")
+	}
+}
+
+func TestStatusViewWorkBuddyAbsentBonusPackRendersZeroBar(t *testing.T) {
+	handler, sources := newTestHandler()
+	sources.workbuddyObs = []probe.WorkBuddyObservation{{
+		AuthID: "fps-only.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+		Remain: 395, Total: 500, ExpiresAt: now.Add(48 * time.Hour), Eligible: true,
+	}}
+	wb := handler.statusView(context.Background()).WorkBuddyGlobal
+	if len(wb.Accounts) != 1 {
+		t.Fatalf("accounts = %+v", wb.Accounts)
+	}
+	assertRemainingBars(t, wb.Accounts[0].Packages, 395, 0, 0)
+	if wb.Accounts[0].Packages[2].Name != "Bonus Pack" || wb.Accounts[0].Packages[2].Total != 0 || wb.Accounts[0].Packages[2].RemainingPct != 0 {
+		t.Fatalf("absent Bonus Pack bar = %+v, want 0 percent left without invented total", wb.Accounts[0].Packages[2])
+	}
+	if wb.Accounts[0].RemainingPct != 79 {
+		t.Fatalf("ranking remaining percent = %v, want 79", wb.Accounts[0].RemainingPct)
+	}
+}
+
+func workBuddyRemainingCellJS() string {
+	start := strings.Index(StatusHTML, "var workBuddyBarNames")
+	if start < 0 {
+		return ""
+	}
+	endRel := strings.Index(StatusHTML[start:], "function workBuddyAccountCell")
+	if endRel < 0 {
+		return StatusHTML[start:]
+	}
+	return StatusHTML[start : start+endRel]
+}
+
+func assertRemainingBars(t *testing.T, bars []WorkBuddyPackageView, fpsRemain, checkinRemain, bonusRemain float64) {
+	t.Helper()
+	if len(bars) != 3 {
+		t.Fatalf("packages = %+v, want 3 remaining bars", bars)
+	}
+	want := []struct {
+		name   string
+		remain float64
+	}{
+		{"Free Plan Subscription", fpsRemain},
+		{"Check-in Bonus Credits", checkinRemain},
+		{"Bonus Pack", bonusRemain},
+	}
+	for i, row := range want {
+		if bars[i].Name != row.name || bars[i].Remain != row.remain {
+			t.Fatalf("packages[%d] = %+v, want name %q remain %v", i, bars[i], row.name, row.remain)
+		}
+		if row.remain == 0 && bars[i].Total != 0 {
+			t.Fatalf("packages[%d] invented total %+v", i, bars[i])
+		}
 	}
 }
 

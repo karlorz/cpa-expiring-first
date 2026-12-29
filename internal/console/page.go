@@ -124,6 +124,11 @@ const StatusHTML = `<!doctype html>
   #workbuddy-global tr.wb-next { background: var(--highlight); }
   #workbuddy-global tr.wb-exhausted { color: var(--text-muted); }
   #workbuddy-global .expires { color: var(--warning); font-weight: 600; }
+  #workbuddy-global .wb-remain { margin-top: 0.45rem; }
+  #workbuddy-global .wb-remain:first-child { margin-top: 0; }
+  #workbuddy-global .wb-remain-label { display: flex; justify-content: space-between; gap: 0.35rem; align-items: baseline; font-size: 0.72rem; color: var(--text-muted); }
+  #workbuddy-global .wb-remain.empty .wb-remain-label { opacity: 0.75; }
+  .bar span.muted { background: transparent; }
   @media (prefers-color-scheme: dark) {
     .pill.expiry, .pill.next { background: #1e3a5f; color: #93c5fd; }
   }
@@ -160,7 +165,7 @@ const StatusHTML = `<!doctype html>
     <div class="wb-head">
       <div>
         <h2>WorkBuddy Global <span class="pill expiry">expiry-first</span></h2>
-        <p class="muted">Single-provider picks, ranked by applied fill-first / usage queue of remaining <strong>Free Plan Subscription</strong> or <strong>Check-in Bonus Credits</strong>.</p>
+        <p class="muted">Single-provider picks, ranked by applied fill-first / usage queue of remaining <strong>Free Plan Subscription</strong> or <strong>Check-in Bonus Credits</strong>. Remaining shows those two plus <strong>Bonus Pack</strong> (display only).</p>
       </div>
       <div class="pill info">freetier / workbuddyglobal · in-memory snapshot</div>
     </div>
@@ -827,22 +832,49 @@ const StatusHTML = `<!doctype html>
     return accountLabel(authId);
   }
 
+  var workBuddyBarNames = ['Free Plan Subscription', 'Check-in Bonus Credits', 'Bonus Pack'];
+
+  function workBuddyPackageShort(name) {
+    switch (String(name || '').toLowerCase().replace(/^\s+|\s+$/g, '')) {
+      case 'free plan subscription': return 'Free Plan';
+      case 'check-in bonus credits': return 'Check-in Bonus';
+      case 'bonus pack': return 'Bonus Pack';
+      default: return String(name || '').replace(/^\s+|\s+$/g, '') || '—';
+    }
+  }
+
   function workBuddyRemainingCell(account) {
     var box = el('div', 'usage');
-    var left = account.remaining_percent;
-    if (left == null) { left = 0; }
-    left = Math.max(0, Math.min(100, left));
-    box.appendChild(el('code', null, formatQuotaPercent(left) + '% left'));
-    var wrap = el('div', 'bar');
-    var fill = el('span');
-    if (account.eligible && left > 0) {
-      fill.style.width = left + '%';
-      if (left <= 25) { fill.className = 'warn'; }
-    } else {
-      fill.style.width = '0%';
-    }
-    wrap.appendChild(fill);
-    box.appendChild(wrap);
+    var byName = {};
+    (account.packages || []).forEach(function (pkg) {
+      var key = String(pkg && pkg.name ? pkg.name : '').toLowerCase().replace(/^\s+|\s+$/g, '');
+      if (key && !byName[key]) { byName[key] = pkg; }
+    });
+    workBuddyBarNames.forEach(function (name) {
+      var pkg = byName[name.toLowerCase()] || {};
+      var remain = Number(pkg.remain);
+      var absent = pkg.remain == null || pkg.remain === '' || isNaN(remain) || remain <= 0;
+      var left = pkg.remaining_percent;
+      if (left == null) { left = 0; }
+      left = Math.max(0, Math.min(100, Number(left) || 0));
+      var row = el('div', absent ? 'wb-remain empty' : 'wb-remain');
+      var label = el('div', 'wb-remain-label');
+      label.appendChild(el('span', null, workBuddyPackageShort(name)));
+      label.appendChild(el('code', null, formatQuotaPercent(left) + '% left'));
+      row.appendChild(label);
+      var wrap = el('div', 'bar');
+      var fill = el('span');
+      if (absent) {
+        fill.style.width = '0%';
+        fill.className = 'muted';
+      } else {
+        fill.style.width = left + '%';
+        if (left <= 25) { fill.className = 'warn'; }
+      }
+      wrap.appendChild(fill);
+      row.appendChild(wrap);
+      box.appendChild(row);
+    });
     return box;
   }
 

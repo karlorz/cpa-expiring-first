@@ -367,22 +367,33 @@ type WorkBuddyGlobalView struct {
 
 // WorkBuddyAccountView is one WorkBuddy Global row on the status page.
 type WorkBuddyAccountView struct {
-	Order             int        `json:"order"`
-	FillFirst         int        `json:"fill_first"`
-	FillFirstAssigned bool       `json:"fill_first_assigned"`
-	FillFirstOrder    int        `json:"fill_first_order"`
-	AuthID            string     `json:"auth_id"`
-	Label             string     `json:"label"`
-	ShortLabel        string     `json:"short_label,omitempty"`
-	Package           string     `json:"package"`
-	Remain            float64    `json:"remain"`
-	Total             float64    `json:"total"`
-	RemainingPct      float64    `json:"remaining_percent"`
-	ExpiresAt         *time.Time `json:"expires_at,omitempty"`
-	ExpiresIn         string     `json:"expires_in,omitempty"`
-	Eligible          bool       `json:"eligible"`
-	Next              bool       `json:"next_pick"`
-	State             string     `json:"state"`
+	Order             int                    `json:"order"`
+	FillFirst         int                    `json:"fill_first"`
+	FillFirstAssigned bool                   `json:"fill_first_assigned"`
+	FillFirstOrder    int                    `json:"fill_first_order"`
+	AuthID            string                 `json:"auth_id"`
+	Label             string                 `json:"label"`
+	ShortLabel        string                 `json:"short_label,omitempty"`
+	Package           string                 `json:"package"`
+	Remain            float64                `json:"remain"`
+	Total             float64                `json:"total"`
+	RemainingPct      float64                `json:"remaining_percent"`
+	ExpiresAt         *time.Time             `json:"expires_at,omitempty"`
+	ExpiresIn         string                 `json:"expires_in,omitempty"`
+	Packages          []WorkBuddyPackageView `json:"packages"`
+	Eligible          bool                   `json:"eligible"`
+	Next              bool                   `json:"next_pick"`
+	State             string                 `json:"state"`
+}
+
+// WorkBuddyPackageView is one Remaining-column bar. The ranking package is still
+// remain / remaining_percent on WorkBuddyAccountView; Bonus Pack is display-only.
+type WorkBuddyPackageView struct {
+	Name         string     `json:"name"`
+	Remain       float64    `json:"remain"`
+	Total        float64    `json:"total"`
+	RemainingPct float64    `json:"remaining_percent"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
 }
 
 // LiveView is Codex Live/Realtime pool usage and fill-first scheduling. Weekly and five-hour
@@ -754,6 +765,7 @@ func (h *Handler) workBuddyGlobalView() WorkBuddyGlobalView {
 			Remain:            obs.Remain,
 			Total:             obs.Total,
 			RemainingPct:      obs.RemainingPercent(),
+			Packages:          workBuddyPackageViews(obs),
 			Eligible:          row.Eligible,
 		}
 		if !obs.ExpiresAt.IsZero() {
@@ -797,12 +809,33 @@ func (h *Handler) workBuddyGlobalView() WorkBuddyGlobalView {
 	return view
 }
 
+func workBuddyPackageViews(obs probe.WorkBuddyObservation) []WorkBuddyPackageView {
+	packages := probe.WorkBuddyConsolePackages(obs)
+	out := make([]WorkBuddyPackageView, 0, len(packages))
+	for _, pkg := range packages {
+		view := WorkBuddyPackageView{
+			Name:         pkg.Name,
+			Remain:       pkg.Remain,
+			Total:        pkg.Total,
+			RemainingPct: probe.WorkBuddyRemainingPercent(pkg.Remain, pkg.Total),
+		}
+		if !pkg.ExpiresAt.IsZero() {
+			expiresAt := pkg.ExpiresAt.UTC()
+			view.ExpiresAt = &expiresAt
+		}
+		out = append(out, view)
+	}
+	return out
+}
+
 func workBuddyPackageShort(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "free plan subscription":
 		return "Free Plan"
 	case "check-in bonus credits":
 		return "Check-in Bonus"
+	case "bonus pack":
+		return "Bonus Pack"
 	default:
 		return strings.TrimSpace(name)
 	}
