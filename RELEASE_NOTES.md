@@ -1,3 +1,8 @@
+## v0.3.40
+
+- WorkBuddy Global Remaining shows three stacked bars in this order: **Free Plan Subscription**, **Check-in Bonus Credits**, then **Bonus Pack** (display only). Each bar is a short label, `N% left`, and the existing usage bar (warn at ≤25%; empty/muted at 0 remain or when the package is absent). Ranking, next-pick, and fill-first integers stay on Free Plan Subscription and Check-in Bonus Credits only; a huge Bonus Pack remaining does not change eligibility or 100/99/98.
+- `/data` keeps the ranking package on `remain` / `remaining_percent` and adds a `packages` array of `{name, remain, total, remaining_percent, expires_at}` for the three bars. A missing package is emitted at 0% left with no invented total. The Package column remains the ranking package.
+
 ## v0.3.39
 
 - WorkBuddy Global ranking is applied fill-first, matching Codex text fill-first. Eligible accounts lead; with `prefer_used` (default true) used remaining packages (`remain < total`) lead unused (`remain == total`); **Free Plan Subscription** leads **Check-in Bonus Credits**; then earliest remaining expiry, host priority descending, and stable auth ID. Picks follow this same order so next-pick is prio 100.

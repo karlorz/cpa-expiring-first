@@ -401,6 +401,38 @@ func TestWorkBuddyTargetExpiryRules(t *testing.T) {
 	}
 }
 
+func TestWorkBuddyObservationKeepsBonusPackForConsole(t *testing.T) {
+	now := time.Date(2027, 1, 10, 12, 0, 0, 0, time.UTC)
+	obs := workBuddyObservationFromPackages("wb.json", now, []freetier.PackageCredit{
+		{Name: "Bonus Pack", Remain: 80, Total: 100, ExpiresAt: now.Add(time.Hour)},
+		{Name: "Other Pack", Remain: 9, Total: 9, ExpiresAt: now.Add(time.Hour)},
+		{Name: "Free Plan Subscription", Remain: 10, Total: 500, ExpiresAt: now.Add(2 * time.Hour)},
+	}, 1)
+	if workBuddyTargetPackage("Bonus Pack") {
+		t.Fatal("Bonus Pack must not be a ranking target")
+	}
+	if !workBuddyConsolePackage(" Bonus Pack ") || !workBuddyConsolePackage("bonus pack") {
+		t.Fatal("Bonus Pack must be a console package")
+	}
+	if obs.PackageName != "Free Plan Subscription" || !obs.Eligible || obs.Remain != 10 {
+		t.Fatalf("ranking package = %+v, want used FPS", obs)
+	}
+	byName := map[string]freetier.PackageCredit{}
+	for _, pkg := range obs.Packages {
+		byName[strings.ToLower(strings.TrimSpace(pkg.Name))] = pkg
+	}
+	if _, ok := byName["other pack"]; ok {
+		t.Fatalf("non-console packages stored: %+v", obs.Packages)
+	}
+	bonus, okBonus := byName["bonus pack"]
+	if !okBonus || bonus.Remain != 80 || bonus.Total != 100 {
+		t.Fatalf("Bonus Pack missing from observation packages: %+v", obs.Packages)
+	}
+	if _, okFPS := byName["free plan subscription"]; !okFPS {
+		t.Fatalf("FPS missing from observation packages: %+v", obs.Packages)
+	}
+}
+
 func TestWorkBuddyDirectPickRankingAndTies(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	bodies := map[string][]byte{}
@@ -499,6 +531,84 @@ func TestWorkBuddyDirectPickRankingAndTies(t *testing.T) {
 		if got, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{conflicting}); ok {
 			t.Fatalf("candidate with conflicting identity attributes must not be picked: %q", got)
 		}
+	}
+}
+
+func TestWorkBuddyPickIgnoresHugeBonusPackForUsedFPS(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	bodies := map[string][]byte{}
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}}
+	addAccount := func(id string, packs []map[string]any) {
+		file, raw := wbCredentialFile(id, "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-" + id, "domain": "www.workbuddy.ai"})
+		fake.files = append(fake.files, file)
+		fake.auth[file.AuthIndex] = raw
+		bodies[file.AuthIndex] = wbMeterBody(t, packs)
+	}
+	fake.setServe(func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: bodies[req.AuthIndex]}, nil
+	})
+	addAccount("bonus-heavy.json", []map[string]any{
+		{
+			"PackageName": "Bonus Pack", "CycleCapacitySize": int64(99999),
+			"CycleCapacityRemain": int64(99999), "CycleCapacityUsed": int64(0),
+			"CycleEndTime": now.Add(time.Minute).In(wbTestCST).Format("2006-01-02 15:04:05"),
+		},
+		wbPack("Check-in Bonus Credits", 1000, now.Add(48*time.Hour)),
+	})
+	addAccount("used-fps.json", []map[string]any{
+		wbPack("Free Plan Subscription", 40, now.Add(48*time.Hour)),
+		wbPack("Bonus Pack", 1, now.Add(48*time.Hour)),
+	})
+	worker := NewWorker(router.NewMemoryQuota())
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nprefer_used: true\nwrite_priorities: true\n"))
+	worker.Refresh(context.Background(), fake)
+	cands := []pluginapi.SchedulerAuthCandidate{
+		{ID: "bonus-heavy.json", Provider: "freetier"},
+		{ID: "used-fps.json", Provider: "freetier"},
+	}
+	if got, ok := worker.PickWorkBuddyGlobalExpiry(cands); !ok || got != "used-fps.json" {
+		t.Fatalf("pick = %q %v, want used FPS first despite huge Bonus Pack", got, ok)
+	}
+	obs := worker.WorkBuddyObservations()
+	byID := map[string]WorkBuddyObservation{}
+	for _, row := range obs {
+		byID[row.AuthID] = row
+	}
+	heavy := byID["bonus-heavy.json"]
+	foundBonus := false
+	for _, pkg := range heavy.Packages {
+		if strings.EqualFold(strings.TrimSpace(pkg.Name), "Bonus Pack") {
+			foundBonus = true
+			if pkg.Remain != 99999 || pkg.Total != 99999 {
+				t.Fatalf("Bonus Pack remain/total = %v/%v, want 99999", pkg.Remain, pkg.Total)
+			}
+		}
+	}
+	if !foundBonus {
+		t.Fatalf("Bonus Pack missing from bonus-heavy packages: %+v", heavy.Packages)
+	}
+	ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, true)
+	if ranked[0].Observation.AuthID != "used-fps.json" || ranked[0].FillFirst != 100 {
+		t.Fatalf("rank = %+v, want used FPS fill-first 100", ranked[0])
+	}
+	if ranked[1].Observation.AuthID != "bonus-heavy.json" || ranked[1].FillFirst != 99 {
+		t.Fatalf("second = %+v, want unused Check-in fill-first 99", ranked[1])
+	}
+	saved := map[string]int{}
+	for _, name := range fake.savedNames() {
+		raw := fake.savedJSON[name]
+		var doc map[string]json.RawMessage
+		if errUnmarshal := json.Unmarshal(raw, &doc); errUnmarshal != nil {
+			t.Fatalf("saved %s: %v", name, errUnmarshal)
+		}
+		var priority int
+		if errPri := json.Unmarshal(doc["priority"], &priority); errPri != nil {
+			t.Fatalf("priority in %s: %v", name, errPri)
+		}
+		saved[name] = priority
+	}
+	if saved["used-fps.json"] != 100 || saved["bonus-heavy.json"] != 99 {
+		t.Fatalf("priority writes = %+v, want used FPS 100 then Check-in 99", saved)
 	}
 }
 

@@ -40,12 +40,59 @@ func workBuddyQualifyingPackages(packages []freetier.PackageCredit, now time.Tim
 	return out
 }
 
-func workBuddyTargetNamedPackages(packages []freetier.PackageCredit) []freetier.PackageCredit {
+func workBuddyConsoleNamedPackages(packages []freetier.PackageCredit) []freetier.PackageCredit {
 	var out []freetier.PackageCredit
 	for _, pkg := range packages {
-		if workBuddyTargetPackage(pkg.Name) {
+		if workBuddyConsolePackage(pkg.Name) {
 			out = append(out, pkg)
 		}
+	}
+	return out
+}
+
+// WorkBuddyRemainingBarNames is the console Remaining column order. The last
+// name is display-only and never a ranking target.
+var WorkBuddyRemainingBarNames = []string{
+	"Free Plan Subscription",
+	"Check-in Bonus Credits",
+	"Bonus Pack",
+}
+
+func workBuddyPackageByName(packages []freetier.PackageCredit, name string) (freetier.PackageCredit, bool) {
+	want := strings.ToLower(strings.TrimSpace(name))
+	for _, pkg := range packages {
+		if strings.ToLower(strings.TrimSpace(pkg.Name)) == want {
+			return pkg, true
+		}
+	}
+	return freetier.PackageCredit{}, false
+}
+
+// WorkBuddyConsolePackages returns the three remaining-bar packages in display
+// order. A missing name is a zero remain/total row; totals are never invented.
+func WorkBuddyConsolePackages(o WorkBuddyObservation) []freetier.PackageCredit {
+	packages := append([]freetier.PackageCredit(nil), o.Packages...)
+	if name := strings.TrimSpace(o.PackageName); name != "" {
+		if _, found := workBuddyPackageByName(packages, name); !found {
+			packages = append([]freetier.PackageCredit{{
+				Name: o.PackageName, Remain: o.Remain, Total: o.Total, ExpiresAt: o.ExpiresAt,
+			}}, packages...)
+		}
+	}
+	out := make([]freetier.PackageCredit, 0, len(WorkBuddyRemainingBarNames))
+	for _, name := range WorkBuddyRemainingBarNames {
+		if pkg, found := workBuddyPackageByName(packages, name); found {
+			pkg.Name = name
+			if math.IsNaN(pkg.Remain) {
+				pkg.Remain = 0
+			}
+			if math.IsNaN(pkg.Total) {
+				pkg.Total = 0
+			}
+			out = append(out, pkg)
+			continue
+		}
+		out = append(out, freetier.PackageCredit{Name: name})
 	}
 	return out
 }
