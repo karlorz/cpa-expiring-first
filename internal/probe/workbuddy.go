@@ -180,12 +180,15 @@ func workBuddyGlobalMaterial(file host.AuthFile, raw json.RawMessage) (authMater
 		return authMaterial{}, false
 	}
 	var nestedAuth struct {
-		Vendor   string `json:"vendor"`
-		Provider string `json:"provider"`
-		Type     string `json:"type"`
-		Realm    string `json:"realm"`
-		Domain   string `json:"domain"`
-		BaseURL  string `json:"base_url"`
+		Vendor      string `json:"vendor"`
+		Provider    string `json:"provider"`
+		Type        string `json:"type"`
+		Realm       string `json:"realm"`
+		Domain      string `json:"domain"`
+		BaseURL     string `json:"base_url"`
+		UID         string `json:"uid"`
+		UserID      string `json:"user_id"`
+		UserIDCamel string `json:"userId"`
 	}
 	if len(doc.Auth) > 0 && string(doc.Auth) != "null" {
 		if errAuth := json.Unmarshal(doc.Auth, &nestedAuth); errAuth != nil {
@@ -236,6 +239,9 @@ func workBuddyGlobalMaterial(file host.AuthFile, raw json.RawMessage) (authMater
 		}
 		material.Domain = strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
 	}
+	// WorkBuddy-only: nested auth uid is the meter X-User-Id. Do not write UserID;
+	// that field is the v0.3.41 xAI subject and must ignore auth.uid.
+	material.UID = firstNonEmpty(material.UID, nestedAuth.UID, nestedAuth.UserID, nestedAuth.UserIDCamel)
 	return material, true
 }
 

@@ -310,6 +310,34 @@ func TestWorkBuddyVendorIdentityAndSafeEndpointRouting(t *testing.T) {
 	}
 }
 
+func TestWorkBuddyProbeUIDFromNestedAuthUID(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	end := now.Add(48 * time.Hour)
+	file, raw := wbCredentialFile("wb-nested-uid.json", "freetier", map[string]any{
+		"vendor": "workbuddyglobal",
+		"auth":   map[string]any{"accessToken": "tok-nested", "uid": "auth-uid", "domain": "www.workbuddy.ai"},
+	})
+	material, ok := workBuddyGlobalMaterial(file, raw)
+	if !ok || material.UID != "auth-uid" {
+		t.Fatalf("WorkBuddy UID = %+v %v, want auth-uid", material, ok)
+	}
+	if material.UserID != "" {
+		t.Fatalf("UserID = %q, want empty matching v0.3.41 xAI parser", material.UserID)
+	}
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{file.AuthIndex: raw}, files: []host.AuthFile{file}}
+	var gotUID string
+	fake.setServe(func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		gotUID = wbHeader(req.Headers, "X-User-Id")
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: wbMeterBody(t, []map[string]any{wbPack("Free Plan Subscription", 10, end)})}, nil
+	})
+	worker := NewWorker(router.NewMemoryQuota())
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nwrite_priorities: false\n"))
+	worker.Refresh(context.Background(), fake)
+	if gotUID != "auth-uid" {
+		t.Fatalf("WorkBuddy probe X-User-Id = %q, want auth-uid from nested auth.uid", gotUID)
+	}
+}
+
 func TestWorkBuddyCandidateAndMaterialEdgeCases(t *testing.T) {
 	globalDoc := map[string]any{"vendor": "workbuddyglobal", "access_token": "tok", "domain": "www.workbuddy.ai"}
 	file, raw := wbCredentialFile("freetier-1.json", "freetier", globalDoc)
@@ -888,7 +916,7 @@ func TestWorkBuddyPerAccountCapacityBarsAfterRankAndProbe(t *testing.T) {
 	}
 }
 
-func TestWorkBuddyIdenticalMeterCapacityIsNotSuppliedPerRow(t *testing.T) {
+func TestWorkBuddyMatchingMeterCapacityStillDisplaysPerRow(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	end := now.Add(48 * time.Hour).In(wbTestCST).Format("2006-01-02 15:04:05")
 	bodies := map[string][]byte{}
@@ -933,8 +961,11 @@ func TestWorkBuddyIdenticalMeterCapacityIsNotSuppliedPerRow(t *testing.T) {
 	}
 	for _, row := range ranked {
 		bars := WorkBuddyConsolePackages(row.Observation)
-		if bars[0].CapacityPresent || bars[0].Remain != 0 || bars[0].Total != 0 {
-			t.Fatalf("%s Remaining = %+v, want Not supplied not cloned 100/100", row.Observation.AuthID, bars[0])
+		if !bars[0].CapacityPresent || bars[0].Remain != 100 || bars[0].Total != 100 {
+			t.Fatalf("%s Remaining = %+v, want present 100/100", row.Observation.AuthID, bars[0])
+		}
+		if bars[0].Remain == row.Observation.Remain && row.Observation.Remain == 79 {
+			t.Fatal("Remaining was filled from CycleCapacity ranking remain")
 		}
 	}
 }

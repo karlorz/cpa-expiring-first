@@ -1477,7 +1477,7 @@ func TestStatusViewWorkBuddyPerAccountRemainingBars(t *testing.T) {
 	}
 }
 
-func TestStatusViewWorkBuddyIdenticalCapacityIsNotSupplied(t *testing.T) {
+func TestStatusViewWorkBuddyMatchingCapacityStillDisplays(t *testing.T) {
 	handler, sources := newTestHandler()
 	expiry := now.Add(48 * time.Hour)
 	capacityBars := func(remain, total float64) []freetier.PackageCredit {
@@ -1502,8 +1502,8 @@ func TestStatusViewWorkBuddyIdenticalCapacityIsNotSupplied(t *testing.T) {
 		t.Fatalf("ranking = %+v, want 79/100 fill-first 100 then exhausted 0", wb.Accounts)
 	}
 	for _, row := range wb.Accounts {
-		if row.Packages[0].Present || row.Packages[0].Remain != 0 || row.Packages[0].Total != 0 {
-			t.Fatalf("%s Remaining = %+v, want Not supplied not cloned 100/100", row.AuthID, row.Packages[0])
+		if !row.Packages[0].Present || row.Packages[0].Remain != 100 || row.Packages[0].Total != 100 {
+			t.Fatalf("%s Remaining = %+v, want present 100/100", row.AuthID, row.Packages[0])
 		}
 	}
 }

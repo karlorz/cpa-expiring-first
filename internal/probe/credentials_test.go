@@ -13,11 +13,14 @@ func TestParseAuthMaterialWorkBuddyNested(t *testing.T) {
 	}
 }
 
-func TestParseAuthMaterialWorkBuddyNestedAuthUID(t *testing.T) {
-	raw := json.RawMessage(`{"vendor":"workbuddyglobal","auth":{"accessToken":"at","uid":"auth-uid","domain":"www.workbuddy.ai"}}`)
+func TestXAIUserIDNestedAuthUIDMatchesV0341(t *testing.T) {
+	raw := json.RawMessage(`{"auth":{"accessToken":"xai-tok","uid":"auth-uid"}}`)
 	got := parseAuthMaterial(raw)
-	if got.UID != "auth-uid" || got.UserID != "auth-uid" {
-		t.Fatalf("nested auth uid = %+v, want auth-uid", got)
+	if got.UserID != "" {
+		t.Fatalf("xAI ProbeRequest.UserID = %q, want empty matching v0.3.41 parseAuthMaterial", got.UserID)
+	}
+	if got.UID != "" {
+		t.Fatalf("global UID = %q, want empty; nested auth.uid is WorkBuddy-only", got.UID)
 	}
 }
 

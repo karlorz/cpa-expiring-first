@@ -104,68 +104,6 @@ func workBuddyCapacityPackageByName(packages []freetier.PackageCredit, name stri
 	return best, found
 }
 
-type workBuddyCapacityFP struct {
-	present [3]bool
-	remain  [3]float64
-	total   [3]float64
-}
-
-func workBuddyCapacityFingerprint(o WorkBuddyObservation) (fp workBuddyCapacityFP, anyPresent bool) {
-	bars := WorkBuddyConsolePackages(o)
-	for i := 0; i < len(WorkBuddyRemainingBarNames) && i < len(bars); i++ {
-		fp.present[i] = bars[i].CapacityPresent
-		fp.remain[i] = bars[i].CapacityRemain
-		fp.total[i] = bars[i].CapacityTotal
-		if bars[i].CapacityPresent {
-			anyPresent = true
-		}
-	}
-	return fp, anyPresent
-}
-
-func workBuddyCapacityLooksShared(obs []WorkBuddyObservation) bool {
-	if len(obs) < 2 {
-		return false
-	}
-	var fp workBuddyCapacityFP
-	fpSet := false
-	anyPresent := false
-	rankingDiffers := false
-	var remain, total float64
-	remainSet := false
-	for _, o := range obs {
-		if !remainSet {
-			remain, total = o.Remain, o.Total
-			remainSet = true
-		} else if o.Remain != remain || o.Total != total {
-			rankingDiffers = true
-		}
-		cur, present := workBuddyCapacityFingerprint(o)
-		if present {
-			anyPresent = true
-		}
-		if !fpSet {
-			fp = cur
-			fpSet = true
-			continue
-		}
-		if cur != fp {
-			return false
-		}
-	}
-	return anyPresent && rankingDiffers
-}
-
-func workBuddyClearCapacityDisplay(packages []freetier.PackageCredit) []freetier.PackageCredit {
-	out := cloneWorkBuddyPackages(packages)
-	for i := range out {
-		out[i].CapacityPresent = false
-		out[i].CapacityRemain = 0
-		out[i].CapacityTotal = 0
-	}
-	return out
-}
-
 // WorkBuddyConsolePackages returns the three remaining-bar packages in display
 // order from this observation only. Remain/Total on the returned rows are
 // Capacity remain/size. Ranking Remain/Total on the observation are unchanged.
@@ -348,20 +286,11 @@ func RankWorkBuddyObservations(obs []WorkBuddyObservation, now time.Time, maxAge
 		}
 		return rows[i].index < rows[j].index
 	})
-	rankedObs := make([]WorkBuddyObservation, len(rows))
-	for i, row := range rows {
-		rankedObs[i] = row.obs
-	}
-	hideSharedCapacity := workBuddyCapacityLooksShared(rankedObs)
 	out := make([]WorkBuddyRankedAccount, len(rows))
 	eligibleOrder := 0
 	for i, row := range rows {
-		obs := row.obs
-		if hideSharedCapacity {
-			obs.Packages = workBuddyClearCapacityDisplay(obs.Packages)
-		}
 		assigned := WorkBuddyRankedAccount{
-			Observation:       obs,
+			Observation:       row.obs,
 			Eligible:          row.key.eligible,
 			Used:              row.key.used,
 			FillFirstAssigned: true,

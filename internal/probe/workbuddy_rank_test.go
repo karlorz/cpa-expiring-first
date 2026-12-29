@@ -294,7 +294,7 @@ func TestRankWorkBuddySharedPackagesSliceIsCopied(t *testing.T) {
 	}
 }
 
-func TestRankWorkBuddyIdenticalCapacityAcrossTokensIsNotSupplied(t *testing.T) {
+func TestRankWorkBuddyMatchingCapacityStillDisplaysPerObservation(t *testing.T) {
 	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
 	expiry := now.Add(48 * time.Hour)
 	sameBars := func(remain, total float64) []freetier.PackageCredit {
@@ -319,17 +319,14 @@ func TestRankWorkBuddyIdenticalCapacityAcrossTokensIsNotSupplied(t *testing.T) {
 		t.Fatalf("fill-first = %+v, want 100 then 0", ranked)
 	}
 	if ranked[0].Observation.Remain != 79 || ranked[0].Observation.Total != 100 {
-		t.Fatalf("ranking remain mixed into display path: %+v", ranked[0].Observation)
+		t.Fatalf("ranking remain = %+v, want CycleCapacity 79/100", ranked[0].Observation)
 	}
 	for _, row := range ranked {
 		bars := WorkBuddyConsolePackages(row.Observation)
-		if bars[0].CapacityPresent || bars[0].Remain != 0 || bars[0].Total != 0 {
-			t.Fatalf("%s Remaining = %+v, want Not supplied not cloned 100/100", row.Observation.AuthID, bars[0])
+		if !bars[0].CapacityPresent || bars[0].Remain != 100 || bars[0].Total != 100 {
+			t.Fatalf("%s Remaining = %+v, want present 100/100 even when fingerprints match", row.Observation.AuthID, bars[0])
 		}
-		if bars[1].CapacityPresent || bars[2].CapacityPresent {
-			t.Fatalf("%s still copied shared Capacity bars: %+v", row.Observation.AuthID, bars)
-		}
-		if row.Observation.Remain == bars[0].Remain && bars[0].CapacityPresent {
+		if bars[0].Remain == row.Observation.Remain && row.Observation.Remain == 79 {
 			t.Fatal("Remaining was filled from CycleCapacity ranking remain")
 		}
 	}
