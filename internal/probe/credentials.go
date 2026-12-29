@@ -131,6 +131,7 @@ type credential struct {
 	authIndex string
 	provider  string
 	material  authMaterial
+	priority  int
 }
 
 // listCredentials reads the host's credentials and the material each probe needs.

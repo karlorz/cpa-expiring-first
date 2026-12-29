@@ -384,7 +384,7 @@ func TestPickWorkBuddyGlobalExpiryEndToEndAndDelegation(t *testing.T) {
 	addFile("wb-cn.json", "freetier", map[string]any{"vendor": "workbuddycn", "access_token": "tok-cn", "domain": "www.workbuddy.cn"})
 	addFile("codex-main.json", "codex", map[string]any{"access_token": "codex-tok"})
 	fake.bodies["idx-wb-later.json"] = wbMainMeterBody(t, "Free Plan Subscription", 500, now.Add(6*time.Hour))
-	fake.bodies["idx-wb-soon.json"] = wbMainMeterBody(t, " Check-in Bonus Credits ", 5, now.Add(2*time.Hour))
+	fake.bodies["idx-wb-soon.json"] = wbMainMeterBody(t, "Free Plan Subscription", 5, now.Add(2*time.Hour))
 	fake.bodies["idx-wb-cn.json"] = wbMainMeterBody(t, "Free Plan Subscription", 500, now.Add(time.Minute))
 
 	probeWorker.Refresh(context.Background(), fake)
@@ -397,10 +397,15 @@ func TestPickWorkBuddyGlobalExpiryEndToEndAndDelegation(t *testing.T) {
 	if _, okQuota := scheduler.QuotaSnapshot()["wb-soon.json"]; okQuota {
 		t.Fatal("WorkBuddy must not reach scheduler quota source used by cooldown clearing")
 	}
-	for _, saved := range fake.saveNames() {
-		if saved != "codex-main.json" {
-			t.Fatalf("unexpected SaveAuth for %s", saved)
-		}
+	saved := map[string]bool{}
+	for _, name := range fake.saveNames() {
+		saved[name] = true
+	}
+	if !saved["codex-main.json"] || !saved["wb-soon.json"] || !saved["wb-later.json"] {
+		t.Fatalf("SaveAuth = %v, want Codex plus WorkBuddy Global fill-first writes", fake.saveNames())
+	}
+	if saved["wb-cn.json"] {
+		t.Fatal("WorkBuddy CN credential was patched")
 	}
 
 	candidates := []pluginapi.SchedulerAuthCandidate{

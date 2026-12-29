@@ -1,3 +1,9 @@
+## v0.3.39
+
+- WorkBuddy Global ranking is applied fill-first, matching Codex text fill-first. Eligible accounts lead; with `prefer_used` (default true) used remaining packages (`remain < total`) lead unused (`remain == total`); **Free Plan Subscription** leads **Check-in Bonus Credits**; then earliest remaining expiry, host priority descending, and stable auth ID. Picks follow this same order so next-pick is prio 100.
+- When `workbuddy_global_expiry_first` is on and `write_priorities` is true (default), each WorkBuddy probe writes fill-first integers onto WorkBuddy Global credentials only (`#1` = 100, then 99, 98; exhausted = 0) through `host.Client.PatchPriority`. Unchanged values are skipped. WorkBuddy CN, Codex, other providers, shared quota, pins, and Live order are not written on this path. `write_priorities: false` still displays the integers.
+- The WorkBuddy Global card first column matches Codex (`#N` plus muted `prio 100` via `fill_first` / `fill_first_order`). Next-pick copy is applied fill-first / usage queue. The footer states that `write_priorities` applies 100, 99, 98 to WorkBuddy Global credentials.
+
 ## v0.3.38
 
 - Plugin status page adds a separate **WorkBuddy Global** card below Codex Accounts, matching the Muse layout: expiry-first badge, in-memory snapshot chip, next-pick / eligible / package / setting tiles, and a table of eligible plus exhausted accounts ranked by earliest future expiry of remaining Free Plan Subscription or Check-in Bonus Credits.

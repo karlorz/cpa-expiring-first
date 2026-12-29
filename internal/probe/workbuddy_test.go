@@ -74,6 +74,25 @@ func (f *wbFakeHost) SaveAuth(ctx context.Context, name string, raw json.RawMess
 		f.savedJSON = make(map[string]json.RawMessage)
 	}
 	f.savedJSON[name] = append([]byte(nil), raw...)
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(raw, &doc) == nil {
+		if encoded, ok := doc["priority"]; ok {
+			var priority int
+			if json.Unmarshal(encoded, &priority) == nil {
+				for i, file := range f.files {
+					if file.ID == name || file.Name == name {
+						f.files[i].Priority = priority
+						if existing, okAuth := f.auth[file.AuthIndex]; okAuth {
+							patched, errPatch := host.SetPriorityJSON(existing, priority)
+							if errPatch == nil {
+								f.auth[file.AuthIndex] = patched
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -236,7 +255,7 @@ func TestWorkBuddyVendorIdentityAndSafeEndpointRouting(t *testing.T) {
 	})
 
 	worker := NewWorker(router.NewMemoryQuota())
-	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\n"))
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nwrite_priorities: false\n"))
 	snapshot := worker.Refresh(context.Background(), fake)
 
 	globalTokens := map[string]int{}
@@ -407,7 +426,7 @@ func TestWorkBuddyDirectPickRankingAndTies(t *testing.T) {
 	})
 	addAccount("a-soon.json", 1, []map[string]any{
 		wbPack("Free Plan Subscription", 0, now.Add(30*time.Minute)), // zero remain ignored
-		wbPack("Check-in Bonus Credits", 10, now.Add(10*time.Hour)),
+		wbPack("Free Plan Subscription", 10, now.Add(10*time.Hour)),
 	})
 	// Same expiry tie -> priority desc, then ID asc.
 	addAccount("tie-b.json", 50, []map[string]any{wbPack("Free Plan Subscription", 10, now.Add(5*time.Hour))})
@@ -489,8 +508,13 @@ func TestWorkBuddyPickAdvancesAfterPackageExpiry(t *testing.T) {
 	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nmax_age: 30m\n"))
 	worker.mu.Lock()
 	worker.workbuddySnapshot = map[string]workBuddyGlobalEntry{
-		"a": {observedAt: now, expiresAt: []time.Time{now.Add(time.Minute), now.Add(20 * time.Minute)}},
-		"b": {observedAt: now, expiresAt: []time.Time{now.Add(10 * time.Minute)}},
+		"a": {observedAt: now, packages: []freetier.PackageCredit{
+			{Name: "Free Plan Subscription", Remain: 10, Total: 100, ExpiresAt: now.Add(time.Minute)},
+			{Name: "Free Plan Subscription", Remain: 10, Total: 100, ExpiresAt: now.Add(20 * time.Minute)},
+		}},
+		"b": {observedAt: now, packages: []freetier.PackageCredit{
+			{Name: "Free Plan Subscription", Remain: 10, Total: 100, ExpiresAt: now.Add(10 * time.Minute)},
+		}},
 	}
 	worker.mu.Unlock()
 	candidates := []pluginapi.SchedulerAuthCandidate{{ID: "a", Provider: "freetier"}, {ID: "b", Provider: "freetier"}}
@@ -940,5 +964,96 @@ func TestWorkBuddyObservationsIncludeExhaustedWithoutQualifyingPicks(t *testing.
 	}
 	if byID["wb-empty.json"].Eligible || byID["wb-empty.json"].Remain != 0 {
 		t.Fatalf("exhausted observation = %+v", byID["wb-empty.json"])
+	}
+}
+
+func TestWorkBuddyPriorityWritesGlobalOnlySkipsUnchangedAndCN(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}}
+	add := func(id, vendor string, remain int64, exp time.Duration, priority int) {
+		file, raw := wbCredentialFile(id, "freetier", map[string]any{"vendor": vendor, "access_token": "tok-" + id, "priority": priority})
+		file.Priority = priority
+		fake.files = append(fake.files, file)
+		fake.auth[file.AuthIndex] = raw
+		if fake.savedJSON == nil {
+			fake.savedJSON = map[string]json.RawMessage{}
+		}
+	}
+	add("wb-first.json", "workbuddyglobal", 40, time.Hour, 0)
+	add("wb-second.json", "workbuddyglobal", 40, 2*time.Hour, 0)
+	add("wb-already.json", "workbuddyglobal", 40, 3*time.Hour, 98)
+	add("wb-cn.json", "workbuddycn", 5, time.Minute, 7)
+	bodies := map[string][]byte{
+		"idx-wb-first.json":   wbMeterBody(t, []map[string]any{wbPack("Free Plan Subscription", 40, now.Add(time.Hour))}),
+		"idx-wb-second.json":  wbMeterBody(t, []map[string]any{wbPack("Free Plan Subscription", 40, now.Add(2*time.Hour))}),
+		"idx-wb-already.json": wbMeterBody(t, []map[string]any{wbPack("Free Plan Subscription", 40, now.Add(3*time.Hour))}),
+	}
+	fake.setServe(func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		body, ok := bodies[req.AuthIndex]
+		if !ok {
+			t.Errorf("unexpected WorkBuddy probe of %s", req.AuthIndex)
+			return host.HTTPResponse{StatusCode: http.StatusInternalServerError}, nil
+		}
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: body}, nil
+	})
+	worker := NewWorker(router.NewMemoryQuota())
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nwrite_priorities: true\nprefer_used: true\n"))
+	worker.Refresh(context.Background(), fake)
+
+	cands := []pluginapi.SchedulerAuthCandidate{
+		{ID: "wb-second.json", Provider: "freetier", Priority: 0},
+		{ID: "wb-already.json", Provider: "freetier", Priority: 98},
+		{ID: "wb-first.json", Provider: "freetier", Priority: 0},
+	}
+	if got, ok := worker.PickWorkBuddyGlobalExpiry(cands); !ok || got != "wb-first.json" {
+		t.Fatalf("pick = %q %v, want earliest remaining FPS", got, ok)
+	}
+	saved := map[string]int{}
+	for _, name := range fake.savedNames() {
+		raw := fake.savedJSON[name]
+		var doc map[string]json.RawMessage
+		if errUnmarshal := json.Unmarshal(raw, &doc); errUnmarshal != nil {
+			t.Fatalf("saved %s: %v", name, errUnmarshal)
+		}
+		var priority int
+		if errPri := json.Unmarshal(doc["priority"], &priority); errPri != nil {
+			t.Fatalf("priority in %s: %v", name, errPri)
+		}
+		saved[name] = priority
+	}
+	if saved["wb-first.json"] != 100 || saved["wb-second.json"] != 99 {
+		t.Fatalf("WorkBuddy writes = %+v, want 100 then 99", saved)
+	}
+	if _, wroteAlready := saved["wb-already.json"]; wroteAlready {
+		t.Fatalf("unchanged priority 98 was rewritten: %+v", saved)
+	}
+	if _, wroteCN := saved["wb-cn.json"]; wroteCN {
+		t.Fatal("WorkBuddy CN credential was patched")
+	}
+	second := fake.saveCount()
+	worker.Refresh(context.Background(), fake)
+	if fake.saveCount() != second {
+		t.Fatalf("second cycle rewrote unchanged integers: before=%d after=%d names=%v", second, fake.saveCount(), fake.savedNames())
+	}
+}
+
+func TestWorkBuddyWritePrioritiesFalseDisplaysWithoutPatch(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}, serve: func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: wbMeterBody(t, []map[string]any{wbPack("Free Plan Subscription", 10, now.Add(24*time.Hour))})}, nil
+	}}
+	file, raw := wbCredentialFile("wb-display.json", "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok"})
+	fake.files = append(fake.files, file)
+	fake.auth[file.AuthIndex] = raw
+	worker := NewWorker(router.NewMemoryQuota())
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nwrite_priorities: false\n"))
+	worker.Refresh(context.Background(), fake)
+	if fake.saveCount() != 0 {
+		t.Fatalf("SaveAuth = %d, want 0 when write_priorities is false", fake.saveCount())
+	}
+	obs := worker.WorkBuddyObservations()
+	ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, true)
+	if len(ranked) != 1 || ranked[0].FillFirst != 100 || !ranked[0].Eligible {
+		t.Fatalf("display integers = %+v, want fill-first 100", ranked)
 	}
 }

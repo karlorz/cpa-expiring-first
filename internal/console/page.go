@@ -160,15 +160,15 @@ const StatusHTML = `<!doctype html>
     <div class="wb-head">
       <div>
         <h2>WorkBuddy Global <span class="pill expiry">expiry-first</span></h2>
-        <p class="muted">Single-provider picks, ranked by earliest future expiry of remaining <strong>Free Plan Subscription</strong> or <strong>Check-in Bonus Credits</strong>.</p>
+        <p class="muted">Single-provider picks, ranked by applied fill-first / usage queue of remaining <strong>Free Plan Subscription</strong> or <strong>Check-in Bonus Credits</strong>.</p>
       </div>
       <div class="pill info">freetier / workbuddyglobal · in-memory snapshot</div>
     </div>
     <div class="grid" id="workbuddy-kpis" style="margin-top:0.75rem"></div>
     <div id="workbuddy-accounts" style="margin-top:0.75rem"></div>
     <div class="wb-footer">
-      <span>Queue only — this page makes no WorkBuddy priority writes.</span>
-      <span>Host credentials stay on FreeTier 2API.</span>
+      <span>write_priorities applies 100, 99, 98 to WorkBuddy Global credentials.</span>
+      <span>WorkBuddy CN, Codex, and other providers are not written on this path.</span>
     </div>
   </section>
 
@@ -876,7 +876,7 @@ const StatusHTML = `<!doctype html>
     card.classList.remove('hidden');
     var next = wb.next_pick || {};
     var nextValue = 'none';
-    var nextNote = 'earliest expiry in queue';
+    var nextNote = 'applied fill-first / usage queue';
     if (next.short_label || next.label) {
       nextValue = (next.short_label || next.label) + (next.expires_in ? ' · ' + next.expires_in : '');
     }
@@ -887,7 +887,7 @@ const StatusHTML = `<!doctype html>
     settingValue.appendChild(dot);
     settingValue.appendChild(document.createTextNode('On'));
     setting.appendChild(settingValue);
-    setting.appendChild(el('div', 'muted', 'expiry-first queue'));
+    setting.appendChild(el('div', 'muted', wb.write_priorities ? 'fill-first integers' : 'display fill-first; writes off'));
     var nextMetric = metric('Next pick', nextValue, nextNote);
     nextMetric.className = 'metric highlight';
     var eligibleNote = (wb.exhausted || 0) + ' exhausted';
@@ -898,10 +898,12 @@ const StatusHTML = `<!doctype html>
       setting
     ]);
     var rows = (wb.accounts || []).map(function (account) {
-      var order = el('div');
-      order.appendChild(document.createTextNode(account.order ? '#' + account.order : '—'));
+      var order = el('div', 'ff-cell');
+      if (account.fill_first_assigned) {
+        if (account.fill_first_order) { order.appendChild(el('div', null, '#' + account.fill_first_order)); }
+        order.appendChild(el('div', 'muted', 'prio ' + String(account.fill_first)));
+      }
       if (account.next_pick) {
-        order.appendChild(document.createTextNode(' '));
         order.appendChild(el('span', 'pill next', 'next'));
       }
       var state = el('span', account.eligible ? 'pill ok' : 'pill exhausted', account.state || (account.eligible ? 'eligible' : 'exhausted'));
@@ -916,7 +918,7 @@ const StatusHTML = `<!doctype html>
       ];
     });
     var wrap = rows.length
-      ? table(['Expiry #', 'Account', 'Package', 'Remaining', 'Expires', 'State'], rows)
+      ? table(['Text fill-first #', 'Account', 'Package', 'Remaining', 'Expires', 'State'], rows)
       : el('div', 'empty', 'Waiting for a WorkBuddy Global snapshot.');
     if (rows.length) {
       var tableNode = wrap.querySelector('tbody');

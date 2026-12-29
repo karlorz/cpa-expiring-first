@@ -74,12 +74,12 @@ type Config struct {
 	fillFirstPinsFile string
 	// probeAntigravityClaudeGPT probes Antigravity Claude/GPT/OpenAI quota. Default is off.
 	probeAntigravityClaudeGPT bool
-	// writePriorities writes weekly-soonest order into credential priority after each probe.
+	// writePriorities writes fill-first order into credential priority after each probe.
 	writePriorities bool
-	// preferUsed ranks FreeTier accounts that already have usage ahead of unused (0% used)
-	// accounts. Default true.
+	// preferUsed ranks accounts that already have usage ahead of unused (0% used) accounts.
+	// WorkBuddy Global fill-first uses this when workbuddyGlobalExpiryFirst is on. Default true.
 	preferUsed bool
-	// workbuddyGlobalExpiryFirst enables direct WorkBuddy Global package-expiry picks on
+	// workbuddyGlobalExpiryFirst enables direct WorkBuddy Global fill-first picks on
 	// single-provider freetier / WorkBuddy Global requests. Default true.
 	workbuddyGlobalExpiryFirst bool
 	// preferUnusedCodex ranks unused Codex weekly windows (0% used) ahead of started ones so
@@ -177,18 +177,18 @@ func (c Config) ProbeAntigravityClaudeGPT() bool {
 	return c.probeAntigravityClaudeGPT
 }
 
-// WritePriorities reports whether weekly-soonest order is written into credential priority.
+// WritePriorities reports whether fill-first order is written into credential priority.
 func (c Config) WritePriorities() bool {
 	return c.writePriorities
 }
 
-// PreferUsed reports whether FreeTier accounts with no usage rank after accounts that already
-// have usage. Default true.
+// PreferUsed reports whether accounts with no usage rank after accounts that already have
+// usage. WorkBuddy Global fill-first uses this when WorkBuddyGlobalExpiryFirst is on. Default true.
 func (c Config) PreferUsed() bool {
 	return c.preferUsed
 }
 
-// WorkBuddyGlobalExpiryFirst reports whether direct WorkBuddy Global package-expiry picks and
+// WorkBuddyGlobalExpiryFirst reports whether direct WorkBuddy Global fill-first picks and
 // probes are enabled. Default true.
 func (c Config) WorkBuddyGlobalExpiryFirst() bool {
 	return c.workbuddyGlobalExpiryFirst

@@ -6,8 +6,9 @@
 // read the snapshot; they never call a provider. When workbuddy_global_expiry_first is enabled,
 // positively identified WorkBuddy Global accounts are also probed into a separate in-memory
 // package-expiry snapshot used only for direct WorkBuddy Global picks, never shared router
-// quota, cooldown clears, or priority writes. Credential JSON writes from this package are the
-// fill-first priority integers; stale cooldown clears stay in main.go.
+// quota or cooldown clears. When write_priorities is on, fill-first integers are patched onto
+// WorkBuddy Global credentials only. Other credential JSON writes from this package are Codex
+// fill-first integers; stale cooldown clears stay in main.go.
 package probe
 
 import (
@@ -99,7 +100,7 @@ type Worker struct {
 	beforeCodexPriorityWrite  func([]host.AuthFile) bool
 	ranking                   router.Config
 	starter                   *windowStarter
-	// workbuddySnapshot holds only currently eligible WorkBuddy Global expiries and is guarded
+	// workbuddySnapshot holds only currently eligible WorkBuddy Global packages and is guarded
 	// by mu. It is replaced atomically per cycle and never written into shared router quota.
 	workbuddySnapshot map[string]workBuddyGlobalEntry
 	// workbuddyObservations is the console-facing list of successful WorkBuddy Global meter

@@ -1242,6 +1242,9 @@ func TestStatusViewWorkBuddyGlobalMixedEligibleAndExhausted(t *testing.T) {
 	if wb.Accounts[0].AuthID != "workbuddyglobal-206c1234.json" || wb.Accounts[0].State != "eligible" || !wb.Accounts[0].Next {
 		t.Fatalf("row 1 = %+v", wb.Accounts[0])
 	}
+	if !wb.Accounts[0].FillFirstAssigned || wb.Accounts[0].FillFirst != 100 || wb.Accounts[0].FillFirstOrder != 1 {
+		t.Fatalf("row 1 fill-first = %+v, want #1 prio 100", wb.Accounts[0])
+	}
 	if wb.Accounts[0].Label != "workbuddyglobal-206c••••.json" || wb.Accounts[0].ShortLabel != "wb-206c" {
 		t.Fatalf("redaction = label %q short %q", wb.Accounts[0].Label, wb.Accounts[0].ShortLabel)
 	}
@@ -1251,8 +1254,14 @@ func TestStatusViewWorkBuddyGlobalMixedEligibleAndExhausted(t *testing.T) {
 	if wb.Accounts[1].AuthID != "workbuddyglobal-later.json" || wb.Accounts[1].State != "eligible" || wb.Accounts[1].Next {
 		t.Fatalf("row 2 = %+v", wb.Accounts[1])
 	}
+	if wb.Accounts[1].FillFirst != 99 || wb.Accounts[1].FillFirstOrder != 2 {
+		t.Fatalf("row 2 fill-first = %+v, want #2 prio 99", wb.Accounts[1])
+	}
 	if wb.Accounts[2].AuthID != "workbuddyglobal-8ff2abcd.json" || wb.Accounts[2].State != "exhausted" || wb.Accounts[2].Eligible {
 		t.Fatalf("exhausted row = %+v", wb.Accounts[2])
+	}
+	if wb.Accounts[2].FillFirst != 0 || wb.Accounts[2].FillFirstOrder != 0 || !wb.Accounts[2].FillFirstAssigned {
+		t.Fatalf("exhausted fill-first = %+v, want prio 0", wb.Accounts[2])
 	}
 	for _, row := range view.CombinedAccounts {
 		if strings.Contains(strings.ToLower(row.AuthID), "workbuddy") || row.Provider == "freetier" || row.Provider == "workbuddyglobal" {
@@ -1262,8 +1271,14 @@ func TestStatusViewWorkBuddyGlobalMixedEligibleAndExhausted(t *testing.T) {
 	if !strings.Contains(StatusHTML, "WorkBuddy Global") || !strings.Contains(StatusHTML, `id="workbuddy-global"`) {
 		t.Fatal("page is missing the WorkBuddy Global card")
 	}
-	if !strings.Contains(StatusHTML, "Queue only") || !strings.Contains(StatusHTML, "Host credentials stay on FreeTier 2API") {
+	if strings.Contains(StatusHTML, "this page makes no WorkBuddy priority writes") || strings.Contains(StatusHTML, "Expiry #") {
+		t.Fatal("page still uses expiry-only copy")
+	}
+	if !strings.Contains(StatusHTML, "write_priorities applies 100, 99, 98 to WorkBuddy Global credentials") {
 		t.Fatal("page is missing the WorkBuddy Global footer")
+	}
+	if !strings.Contains(StatusHTML, "Text fill-first #") || !strings.Contains(StatusHTML, "fill_first_order") || !strings.Contains(StatusHTML, "prio ") {
+		t.Fatal("page first column is missing Codex-style fill-first rendering")
 	}
 	if !strings.Contains(StatusHTML, "if (!wb.enabled)") {
 		t.Fatal("page does not hide the WorkBuddy Global card when the setting is off")
@@ -1281,6 +1296,34 @@ func TestStatusViewWorkBuddyGlobalMixedEligibleAndExhausted(t *testing.T) {
 	}
 	if !strings.Contains(string(resp.Body), `"workbuddy_global"`) || !strings.Contains(string(resp.Body), `"workbuddyglobal-206c1234.json"`) {
 		t.Fatalf("/data missing workbuddy_global payload: %s", resp.Body)
+	}
+	if !strings.Contains(string(resp.Body), `"fill_first"`) || !strings.Contains(string(resp.Body), `"fill_first_order"`) {
+		t.Fatalf("/data missing fill_first fields: %s", resp.Body)
+	}
+}
+
+func TestStatusViewWorkBuddyGlobalUsedFPSBeforeUnusedCheckin(t *testing.T) {
+	handler, sources := newTestHandler()
+	expiry := now.Add(48 * time.Hour)
+	sources.workbuddyObs = []probe.WorkBuddyObservation{
+		{
+			AuthID: "unused-checkin.json", ObservedAt: now, PackageName: "Check-in Bonus Credits",
+			Remain: 100, Total: 100, ExpiresAt: expiry, Eligible: true,
+		},
+		{
+			AuthID: "used-fps.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 40, Total: 100, ExpiresAt: expiry, Eligible: true,
+		},
+	}
+	wb := handler.statusView(context.Background()).WorkBuddyGlobal
+	if wb.NextPick == nil || wb.NextPick.AuthID != "used-fps.json" {
+		t.Fatalf("next pick = %+v, want used FPS", wb.NextPick)
+	}
+	if len(wb.Accounts) != 2 || wb.Accounts[0].AuthID != "used-fps.json" || wb.Accounts[0].FillFirst != 100 {
+		t.Fatalf("accounts = %+v, want used FPS #1 prio 100", wb.Accounts)
+	}
+	if wb.Accounts[1].AuthID != "unused-checkin.json" || wb.Accounts[1].FillFirst != 99 {
+		t.Fatalf("second = %+v, want unused Check-in prio 99", wb.Accounts[1])
 	}
 }
 
