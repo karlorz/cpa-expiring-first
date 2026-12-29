@@ -387,12 +387,15 @@ type WorkBuddyAccountView struct {
 }
 
 // WorkBuddyPackageView is one Remaining-column bar. Remain/Total are the SUM of
-// display remain/total for that name in this observation (Cycle pair when both
-// cycle fields are explicit JSON numbers, else Capacity pair). Present is false
-// when the name is missing, any same-name row is incomplete, or none are
-// display-present; missing is distinct from a verified empty remain of 0.
-// Bonus Pack is display-only and never a ranking target. The ranking package is
-// still remain / remaining_percent on WorkBuddyAccountView.
+// display remain/total for that name in this observation. Display numbers reuse
+// packageRemainUsed after the selected pair is complete: Cycle when explicit
+// CycleCapacitySize > 0 and CycleCapacityRemain is present, else Capacity when
+// CycleCapacitySize is missing or <= 0. Present is false when the name is
+// missing, any same-name row is incomplete (including cycle size > 0 with
+// missing remain), or none are display-present; missing is distinct from a
+// verified empty remain of 0. Bonus Pack is display-only and never a ranking
+// target. The ranking package is still remain / remaining_percent on
+// WorkBuddyAccountView.
 type WorkBuddyPackageView struct {
 	Name         string     `json:"name"`
 	Remain       float64    `json:"remain"`

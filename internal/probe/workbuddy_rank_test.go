@@ -411,6 +411,54 @@ func TestWorkBuddyConsolePackagesMixedIncompleteSameNameIsNotSupplied(t *testing
 	}
 }
 
+func TestWorkBuddyConsolePackagesDisplaySourceSelection(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	expiry := now.Add(48 * time.Hour)
+	case1 := WorkBuddyConsolePackages(WorkBuddyObservation{
+		AuthID: "cycle-zero-cap.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+		Remain: 79, Total: 100, ExpiresAt: expiry, Eligible: true,
+		Packages: []freetier.PackageCredit{
+			wbCap("Free Plan Subscription", 79, 100, 79, 100, expiry),
+			wbCap("Bonus Pack", 450, 480, 450, 480, expiry),
+		},
+	})
+	if !case1[0].CapacityPresent || case1[0].Remain != 79 || case1[0].Total != 100 {
+		t.Fatalf("case 1 Remaining = %+v, want 79/100 present", case1[0])
+	}
+	if !case1[2].CapacityPresent || case1[2].Remain != 450 || case1[2].Total != 480 {
+		t.Fatalf("Bonus Pack Remaining = %+v, want 450/480", case1[2])
+	}
+
+	case2obs := WorkBuddyObservation{
+		AuthID: "cycle-size-only-cap.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+		Remain: 0, Total: 25, ExpiresAt: expiry, Eligible: false,
+		Packages: []freetier.PackageCredit{
+			{
+				Name: "Free Plan Subscription", Remain: 0, Total: 25, ExpiresAt: expiry,
+				CapacityRemain: 79, CapacityTotal: 100, CapacityPresent: true,
+			},
+		},
+	}
+	case2 := WorkBuddyConsolePackages(case2obs)
+	if case2[0].CapacityPresent || case2[0].Remain != 0 || case2[0].Total != 0 {
+		t.Fatalf("case 2 Remaining = %+v, want Not supplied", case2[0])
+	}
+	if case2obs.Remain != 0 || case2obs.Total != 25 {
+		t.Fatalf("case 2 ranking = %v/%v, want 0/25 still on the observation", case2obs.Remain, case2obs.Total)
+	}
+
+	case3 := WorkBuddyConsolePackages(WorkBuddyObservation{
+		AuthID: "cycle-used-adjust.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+		Remain: 60, Total: 100, ExpiresAt: expiry, Eligible: true,
+		Packages: []freetier.PackageCredit{
+			wbCap("Free Plan Subscription", 60, 100, 60, 100, expiry),
+		},
+	})
+	if !case3[0].CapacityPresent || case3[0].Remain != 60 || case3[0].Total != 100 {
+		t.Fatalf("case 3 Remaining = %+v, want 60/100 present", case3[0])
+	}
+}
+
 func wbCap(name string, remain, total, capRemain, capTotal float64, exp time.Time) freetier.PackageCredit {
 	return freetier.PackageCredit{
 		Name:            name,

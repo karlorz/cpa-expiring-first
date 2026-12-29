@@ -1609,6 +1609,67 @@ func TestStatusViewWorkBuddyMixedIncompleteSameNameIsNotSupplied(t *testing.T) {
 	}
 }
 
+func TestStatusViewWorkBuddyDisplaySourceSelection(t *testing.T) {
+	handler, sources := newTestHandler()
+	expiry := now.Add(48 * time.Hour)
+	sources.workbuddyObs = []probe.WorkBuddyObservation{
+		{
+			AuthID: "cycle-zero-cap.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 79, Total: 100, ExpiresAt: expiry, Eligible: true, Priority: 10,
+			Packages: []freetier.PackageCredit{
+				wbCap("Free Plan Subscription", 79, 100, 79, 100, expiry),
+				wbCap("Bonus Pack", 450, 480, 450, 480, expiry),
+			},
+		},
+		{
+			AuthID: "cycle-size-only-cap.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 0, Total: 25, ExpiresAt: expiry, Eligible: false,
+			Packages: []freetier.PackageCredit{
+				{
+					Name: "Free Plan Subscription", Remain: 0, Total: 25, ExpiresAt: expiry,
+					CapacityRemain: 79, CapacityTotal: 100, CapacityPresent: true,
+				},
+			},
+		},
+		{
+			AuthID: "cycle-used-adjust.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 60, Total: 100, ExpiresAt: expiry, Eligible: true, Priority: 1,
+			Packages: []freetier.PackageCredit{
+				wbCap("Free Plan Subscription", 60, 100, 60, 100, expiry),
+			},
+		},
+	}
+	wb := handler.statusView(context.Background()).WorkBuddyGlobal
+	byID := map[string]WorkBuddyAccountView{}
+	for _, row := range wb.Accounts {
+		byID[row.AuthID] = row
+	}
+	case1 := byID["cycle-zero-cap.json"]
+	if !case1.Packages[0].Present || case1.Packages[0].Remain != 79 || case1.Packages[0].Total != 100 {
+		t.Fatalf("case 1 Remaining = %+v, want 79/100 present", case1.Packages[0])
+	}
+	if case1.Remain != 79 || case1.Total != 100 || case1.FillFirst != 100 {
+		t.Fatalf("case 1 ranking = %+v, want 79/100 fill-first 100", case1)
+	}
+	if !case1.Packages[2].Present || case1.Packages[2].Remain != 450 || case1.Packages[2].Total != 480 || !case1.Packages[2].DisplayOnly {
+		t.Fatalf("Bonus Pack Remaining = %+v, want display-only 450/480", case1.Packages[2])
+	}
+	case2 := byID["cycle-size-only-cap.json"]
+	if case2.Packages[0].Present || case2.Packages[0].Remain != 0 || case2.Packages[0].Total != 0 {
+		t.Fatalf("case 2 Remaining = %+v, want Not supplied", case2.Packages[0])
+	}
+	if case2.Remain != 0 || case2.Total != 25 || case2.Eligible || case2.FillFirst != 0 {
+		t.Fatalf("case 2 ranking = %+v, want 0/25 exhausted fill-first 0", case2)
+	}
+	case3 := byID["cycle-used-adjust.json"]
+	if !case3.Packages[0].Present || case3.Packages[0].Remain != 60 || case3.Packages[0].Total != 100 {
+		t.Fatalf("case 3 Remaining = %+v, want 60/100 present", case3.Packages[0])
+	}
+	if case3.Remain != 60 || case3.Total != 100 || case3.FillFirst != 99 {
+		t.Fatalf("case 3 ranking = %+v, want 60/100 fill-first 99", case3)
+	}
+}
+
 func TestStatusViewWorkBuddySumsSameNameRemain(t *testing.T) {
 	handler, sources := newTestHandler()
 	soon := now.Add(time.Hour)
