@@ -279,6 +279,45 @@ func TestParseGlobalPackagesBodyKeepsCycleRankingAndCapacityDisplay(t *testing.T
 	}
 }
 
+func TestParseGlobalPackagesBodyCapacityMissingNullVsExplicitZero(t *testing.T) {
+	omittedRemain := expiryTestBody(t, []map[string]any{
+		{"PackageName": "Free Plan Subscription", "CapacitySize": 100, "CycleCapacitySize": 25, "CycleCapacityRemain": 10, "CycleEndTime": "2027-01-05 12:00:00"},
+	})
+	pkgs, errParse := parseGlobalPackagesBody(omittedRemain)
+	if errParse != nil || len(pkgs) != 1 {
+		t.Fatalf("omitted remain: pkgs=%v err=%v", pkgs, errParse)
+	}
+	if pkgs[0].CapacityPresent || pkgs[0].CapacityRemain != 0 || pkgs[0].CapacityTotal != 0 {
+		t.Fatalf("omitted CapacityRemain = %+v, want present=false not 0/100", pkgs[0])
+	}
+	if pkgs[0].Remain != 10 || pkgs[0].Total != 25 {
+		t.Fatalf("omitted remain ranking = %+v, want CycleCapacity 10/25", pkgs[0])
+	}
+
+	nullRemain := []byte(`{"code":0,"data":{"Response":{"Data":{"Accounts":[{"PackageName":"Free Plan Subscription","CapacitySize":100,"CapacityRemain":null}]}}}}`)
+	pkgs, errParse = parseGlobalPackagesBody(nullRemain)
+	if errParse != nil || len(pkgs) != 1 || pkgs[0].CapacityPresent {
+		t.Fatalf("null CapacityRemain = %+v err=%v, want present=false", pkgs, errParse)
+	}
+
+	nullSize := []byte(`{"code":0,"data":{"Response":{"Data":{"Accounts":[{"PackageName":"Free Plan Subscription","CapacitySize":null,"CapacityRemain":0}]}}}}`)
+	pkgs, errParse = parseGlobalPackagesBody(nullSize)
+	if errParse != nil || len(pkgs) != 1 || pkgs[0].CapacityPresent {
+		t.Fatalf("null CapacitySize = %+v err=%v, want present=false", pkgs, errParse)
+	}
+
+	explicitZero := expiryTestBody(t, []map[string]any{
+		{"PackageName": "Free Plan Subscription", "CapacitySize": 100, "CapacityRemain": 0},
+	})
+	pkgs, errParse = parseGlobalPackagesBody(explicitZero)
+	if errParse != nil || len(pkgs) != 1 {
+		t.Fatalf("explicit 0: pkgs=%v err=%v", pkgs, errParse)
+	}
+	if !pkgs[0].CapacityPresent || pkgs[0].CapacityRemain != 0 || pkgs[0].CapacityTotal != 100 {
+		t.Fatalf("explicit CapacityRemain 0 = %+v, want present 0/100", pkgs[0])
+	}
+}
+
 func TestParseGlobalPackagesBodyCycleCapacityOnlyIsNotSupplied(t *testing.T) {
 	body := expiryTestBody(t, []map[string]any{
 		{"PackageName": "Free Plan Subscription", "CycleCapacitySize": 25, "CycleCapacityRemain": 0, "CycleCapacityUsed": 25},

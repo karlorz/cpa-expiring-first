@@ -51,7 +51,7 @@ func workBuddyConsoleNamedPackages(packages []freetier.PackageCredit) []freetier
 }
 
 func workBuddyCapacityPresent(pkg freetier.PackageCredit) bool {
-	return pkg.CapacityPresent || (pkg.CapacityTotal > 0 && !math.IsNaN(pkg.CapacityTotal))
+	return pkg.CapacityPresent
 }
 
 func workBuddyCapacityBetter(candidate, current freetier.PackageCredit) bool {

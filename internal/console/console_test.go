@@ -1439,6 +1439,60 @@ func TestStatusViewWorkBuddyAbsentBonusPackIsNotZeroPercent(t *testing.T) {
 	}
 }
 
+func TestStatusViewWorkBuddyOmittedCapacityRemainIsNotSupplied(t *testing.T) {
+	handler, sources := newTestHandler()
+	expiry := now.Add(48 * time.Hour)
+	sources.workbuddyObs = []probe.WorkBuddyObservation{
+		{
+			AuthID: "omitted.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 10, Total: 25, ExpiresAt: expiry, Eligible: true,
+			Packages: []freetier.PackageCredit{
+				{Name: "Free Plan Subscription", Remain: 10, Total: 25, ExpiresAt: expiry},
+			},
+		},
+		{
+			AuthID: "empty.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 0, Total: 25, ExpiresAt: expiry, Eligible: false,
+			Packages: []freetier.PackageCredit{
+				wbCap("Free Plan Subscription", 0, 25, 0, 100, expiry),
+			},
+		},
+	}
+	wb := handler.statusView(context.Background()).WorkBuddyGlobal
+	if len(wb.Accounts) != 2 {
+		t.Fatalf("accounts = %+v", wb.Accounts)
+	}
+	var omitted, empty WorkBuddyAccountView
+	for _, row := range wb.Accounts {
+		switch row.AuthID {
+		case "omitted.json":
+			omitted = row
+		case "empty.json":
+			empty = row
+		}
+	}
+	if omitted.Packages[0].Present || omitted.Packages[0].Total != 0 || omitted.Packages[0].Remain != 0 {
+		t.Fatalf("omitted remain bar = %+v, want Not supplied not 0/100", omitted.Packages[0])
+	}
+	if omitted.Remain != 10 || omitted.Total != 25 || omitted.FillFirst != 100 {
+		t.Fatalf("omitted ranking = %+v, want cycle 10/25 fill-first 100", omitted)
+	}
+	if !empty.Packages[0].Present || empty.Packages[0].Remain != 0 || empty.Packages[0].Total != 100 {
+		t.Fatalf("explicit 0/100 bar = %+v, want present verified empty", empty.Packages[0])
+	}
+	if empty.Eligible || empty.FillFirst != 0 {
+		t.Fatalf("explicit empty ranking = %+v, want cycle-exhausted fill-first 0", empty)
+	}
+	body := string(mustWorkBuddyData(t, handler))
+	if !strings.Contains(body, `"present":false`) {
+		t.Fatalf("/data missing present=false for omitted remain: %s", body)
+	}
+	fn := workBuddyRemainingCellJS()
+	if !strings.Contains(fn, "Not supplied") {
+		t.Fatal("omitted remain UI missing Not supplied")
+	}
+}
+
 func TestStatusViewWorkBuddyCycleExhaustedFPSBarStillCapacity(t *testing.T) {
 	handler, sources := newTestHandler()
 	soon := now.Add(time.Hour)

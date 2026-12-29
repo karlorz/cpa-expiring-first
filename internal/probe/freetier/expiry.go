@@ -194,14 +194,15 @@ func rawJSONObject(raw []byte) (map[string]json.RawMessage, error) {
 	return obj, nil
 }
 
-// packageCapacityRemainSize reads OAuth 资源包明细 Capacity remain/size. CycleCapacity is
-// ignored even when it is the only meter on the row. CapacitySize <= 0 is not supplied.
+// packageCapacityRemainSize reads OAuth 资源包明细 Capacity remain/size. Present only when
+// both CapacitySize and CapacityRemain were explicit JSON numbers. Missing or null on
+// either field is not supplied. CycleCapacity is never Remaining.
 func packageCapacityRemainSize(account billingResourceAccount) (remain, size int64, present bool) {
-	if account.CapacitySize <= 0 {
+	if account.CapacitySize == nil || account.CapacityRemain == nil {
 		return 0, 0, false
 	}
-	size = account.CapacitySize
-	remain = account.CapacityRemain
+	size = *account.CapacitySize
+	remain = *account.CapacityRemain
 	if remain < 0 {
 		remain = 0
 	}
