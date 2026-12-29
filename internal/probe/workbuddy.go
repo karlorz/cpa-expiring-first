@@ -9,7 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
+	"testing"
 	"time"
 
 	"github.com/karlorz/cpa-expiring-first/internal/probe/freetier"
@@ -17,6 +17,60 @@ import (
 	"github.com/karlorz/cpa-expiring-first/internal/router"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
+
+var errWorkBuddyCycleInactive = errors.New("workbuddy cycle inactive")
+
+// workBuddyAccountGap is the pause between same-vendor WorkBuddy Global billing POSTs.
+// It matches FreeTier 2API batchAccountGap. WorkBuddy WAF looks at same-IP burst rate,
+// so overlapping meter calls 429. Tests that are not about pacing run with gap 0;
+// the dedicated pacing test restores 600ms and stubs sleep.
+var workBuddyAccountGap = 600 * time.Millisecond
+
+func init() {
+	if testing.Testing() {
+		workBuddyAccountGap = 0
+	}
+}
+
+// workBuddySleep waits for d or until ctx/abort. Tests replace this to record
+// gaps without waiting wall-clock time.
+var workBuddySleep = sleepWorkBuddyGap
+
+func sleepWorkBuddyGap(ctx context.Context, abort <-chan struct{}, d time.Duration) error {
+	if d <= 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		if abort != nil {
+			select {
+			case <-abort:
+				return errWorkBuddyCycleInactive
+			default:
+			}
+		}
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	if abort == nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return nil
+		}
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-abort:
+		return errWorkBuddyCycleInactive
+	case <-timer.C:
+		return nil
+	}
+}
 
 // workBuddyGlobalEntry holds remaining qualifying packages from one observation.
 type workBuddyGlobalEntry struct {
@@ -478,7 +532,7 @@ func (w *Worker) refreshWorkBuddyGlobal(ctx context.Context, client *host.Client
 	observed, observations, lastSuccess := w.probeWorkBuddyGlobal(ctx, client, gen, items)
 
 	w.mu.Lock()
-	if !w.ranking.WorkBuddyGlobalExpiryFirst() || w.workbuddyGen != gen {
+	if ctx.Err() != nil || !w.ranking.WorkBuddyGlobalExpiryFirst() || w.workbuddyGen != gen {
 		w.mu.Unlock()
 		return
 	}
@@ -535,9 +589,12 @@ type workBuddyProbeOutcome struct {
 	err        error
 }
 
+// probeWorkBuddyGlobal fetches usage for listed WorkBuddy Global auths serially with
+// workBuddyAccountGap between accounts (no leading gap). Peak in-flight billing POSTs is 1.
 func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, gen uint64, items []credential) (map[string]workBuddyGlobalEntry, []WorkBuddyObservation, map[string]WorkBuddyObservation) {
 	w.mu.Lock()
 	lastSuccess := cloneWorkBuddyLastSuccessMap(w.workbuddyLastSuccess)
+	abort := w.workbuddyAbort
 	w.mu.Unlock()
 
 	next := make(map[string]workBuddyGlobalEntry, len(items))
@@ -545,41 +602,35 @@ func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, 
 		return next, nil, map[string]WorkBuddyObservation{}
 	}
 	outcomes := make([]workBuddyProbeOutcome, len(items))
-	slots := make(chan struct{}, maxConcurrentProbes)
-	var wg sync.WaitGroup
 	for index, item := range items {
-		index, item := index, item
-		if !w.workBuddyCycleActive(gen) {
+		if ctx.Err() != nil || !w.workBuddyCycleActive(gen) {
 			break
 		}
-		slots <- struct{}{}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			defer func() { <-slots }()
-			// Drop queued work after opt-out; in-flight results cannot be published.
+		if index > 0 {
+			if errSleep := workBuddySleep(ctx, abort, workBuddyAccountGap); errSleep != nil {
+				break
+			}
 			if !w.workBuddyCycleActive(gen) {
-				return
+				break
 			}
-			observedAt := time.Now().UTC()
-			packages, errFetch := freetier.NewProber(client, fixedClock{now: observedAt}).GlobalPersonalPackages(ctx, freetier.ProbeRequest{
-				AuthID:       item.id,
-				AuthIndex:    item.authIndex,
-				Provider:     "workbuddyglobal",
-				AccessToken:  item.material.AccessToken,
-				UID:          firstNonEmpty(item.material.UID, item.material.UserID),
-				Domain:       item.material.Domain,
-				EnterpriseID: item.material.EnterpriseID,
-				DeviceToken:  item.material.DeviceToken,
-			})
-			if errFetch != nil {
-				outcomes[index] = workBuddyProbeOutcome{id: item.id, priority: item.priority, err: errFetch}
-				return
-			}
-			outcomes[index] = workBuddyProbeOutcome{id: item.id, observedAt: observedAt, packages: packages, priority: item.priority, ok: true}
-		}()
+		}
+		observedAt := time.Now().UTC()
+		packages, errFetch := freetier.NewProber(client, fixedClock{now: observedAt}).GlobalPersonalPackages(ctx, freetier.ProbeRequest{
+			AuthID:       item.id,
+			AuthIndex:    item.authIndex,
+			Provider:     "workbuddyglobal",
+			AccessToken:  item.material.AccessToken,
+			UID:          firstNonEmpty(item.material.UID, item.material.UserID),
+			Domain:       item.material.Domain,
+			EnterpriseID: item.material.EnterpriseID,
+			DeviceToken:  item.material.DeviceToken,
+		})
+		if errFetch != nil {
+			outcomes[index] = workBuddyProbeOutcome{id: item.id, priority: item.priority, err: errFetch}
+			continue
+		}
+		outcomes[index] = workBuddyProbeOutcome{id: item.id, observedAt: observedAt, packages: packages, priority: item.priority, ok: true}
 	}
-	wg.Wait()
 	catalog := make([]WorkBuddyObservation, 0, len(items))
 	listed := make(map[string]struct{}, len(items))
 	for index, item := range items {

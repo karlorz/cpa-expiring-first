@@ -4,11 +4,11 @@
 // transport, never through the provider SDKs, and publishes one snapshot per cycle. After a
 // cycle it may send one tiny Codex responses request to start an unused weekly window. Picks
 // read the snapshot; they never call a provider. When workbuddy_global_expiry_first is enabled,
-// positively identified WorkBuddy Global accounts are also probed into a separate in-memory
-// package-expiry snapshot used only for direct WorkBuddy Global picks, never shared router
-// quota or cooldown clears. When write_priorities is on, fill-first integers are patched onto
-// WorkBuddy Global credentials only. Other credential JSON writes from this package are Codex
-// fill-first integers; stale cooldown clears stay in main.go.
+// positively identified WorkBuddy Global accounts are also probed serially (600ms same-vendor
+// gap) into a separate in-memory package-expiry snapshot used only for direct WorkBuddy Global
+// picks, never shared router quota or cooldown clears. When write_priorities is on, fill-first
+// integers are patched onto WorkBuddy Global credentials only. Other credential JSON writes
+// from this package are Codex fill-first integers; stale cooldown clears stay in main.go.
 package probe
 
 import (
@@ -32,8 +32,9 @@ import (
 // DefaultInterval is how often the worker refreshes every credential's quota readings.
 const DefaultInterval = 5 * time.Minute
 
-// maxConcurrentProbes bounds how many probes run at once, so one slow provider cannot delay the
-// whole cycle without limit.
+// maxConcurrentProbes bounds how many Antigravity, Claude, Codex and xAI probes run at once, so
+// one slow provider cannot delay the whole cycle without limit. WorkBuddy Global usage fetches
+// are same-vendor serial with workBuddyAccountGap and do not use this bound.
 const maxConcurrentProbes = 4
 
 // Account is one credential's latest probe outcome, kept for the console page.
@@ -112,6 +113,9 @@ type Worker struct {
 	workbuddyLastSuccess map[string]WorkBuddyObservation
 	// workbuddyGen invalidates in-flight WorkBuddy probes across reconfigures and opt-outs.
 	workbuddyGen uint64
+	// workbuddyAbort is closed by Configure so in-flight same-vendor gap waits return
+	// instead of sleeping the full workBuddyAccountGap after opt-out or gen change.
+	workbuddyAbort chan struct{}
 	// cancel stops the background loop; nil while it is not running.
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -119,7 +123,7 @@ type Worker struct {
 
 // NewWorker returns a worker that publishes readings into memory.
 func NewWorker(memory *router.MemoryQuota) *Worker {
-	return &Worker{memory: memory, interval: DefaultInterval, starter: newWindowStarter()}
+	return &Worker{memory: memory, interval: DefaultInterval, starter: newWindowStarter(), workbuddyAbort: make(chan struct{})}
 }
 
 // SetLog receives sanitized window-start messages. A nil log discards them.
@@ -162,6 +166,10 @@ func (w *Worker) Configure(cfg router.Config) {
 	w.writePriorities = cfg.WritePriorities()
 	w.ranking = cfg
 	w.workbuddyGen++
+	if w.workbuddyAbort != nil {
+		close(w.workbuddyAbort)
+	}
+	w.workbuddyAbort = make(chan struct{})
 	if !cfg.WorkBuddyGlobalExpiryFirst() {
 		w.workbuddySnapshot = nil
 		w.workbuddyObservations = nil
