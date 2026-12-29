@@ -348,7 +348,7 @@ func TestWorkBuddyCandidateAndMaterialEdgeCases(t *testing.T) {
 
 func TestWorkBuddyTargetExpiryRules(t *testing.T) {
 	now := time.Date(2027, 1, 10, 12, 0, 0, 0, time.UTC)
-	if _, ok := workBuddyTargetExpiry(nil, now); ok {
+	if len(workBuddyTargetExpiries(nil, now)) != 0 {
 		t.Fatal("nil packages must not qualify")
 	}
 	pkgs := []freetier.PackageCredit{
@@ -363,16 +363,22 @@ func TestWorkBuddyTargetExpiryRules(t *testing.T) {
 		{Name: "Check-in Bonus Credits", Remain: 20, ExpiresAt: now}, // equal to now is not future
 		{Name: "Check-in Bonus Credits", Remain: 20, ExpiresAt: now.Add(-time.Second)},
 	}
-	if got, ok := workBuddyTargetExpiry(pkgs, now); ok || !got.IsZero() {
-		t.Fatalf("non-qualifying packages returned %s, %v", got, ok)
+	if got := workBuddyTargetExpiries(pkgs, now); len(got) != 0 {
+		t.Fatalf("non-qualifying packages returned %v", got)
 	}
 	pkgs = append(pkgs,
 		freetier.PackageCredit{Name: " FREE PLAN SUBSCRIPTION ", Remain: 10, ExpiresAt: now.Add(10 * time.Hour)},
 		freetier.PackageCredit{Name: "check-in bonus credits", Remain: 5, ExpiresAt: now.Add(3 * time.Hour)},
 	)
-	got, ok := workBuddyTargetExpiry(pkgs, now)
-	if !ok || !got.Equal(now.Add(3*time.Hour)) {
-		t.Fatalf("minimum future expiry among named packs = %s, %v; want %s", got, ok, now.Add(3*time.Hour))
+	expiries := workBuddyTargetExpiries(pkgs, now)
+	if got := earliestWorkBuddyExpiry(expiries, now); !got.Equal(now.Add(3 * time.Hour)) {
+		t.Fatalf("minimum future expiry among named packs = %s; want %s", got, now.Add(3*time.Hour))
+	}
+	if got := earliestWorkBuddyExpiry(expiries, now.Add(4*time.Hour)); !got.Equal(now.Add(10 * time.Hour)) {
+		t.Fatalf("expiry after the first pack ends = %s; want %s", got, now.Add(10*time.Hour))
+	}
+	if got := earliestWorkBuddyExpiry(expiries, now.Add(10*time.Hour)); !got.IsZero() {
+		t.Fatalf("all packs expired, got %s", got)
 	}
 }
 
@@ -474,6 +480,28 @@ func TestWorkBuddyDirectPickRankingAndTies(t *testing.T) {
 		if got, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{conflicting}); ok {
 			t.Fatalf("candidate with conflicting identity attributes must not be picked: %q", got)
 		}
+	}
+}
+
+func TestWorkBuddyPickAdvancesAfterPackageExpiry(t *testing.T) {
+	now := time.Now().UTC()
+	worker := NewWorker(router.NewMemoryQuota())
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nmax_age: 30m\n"))
+	worker.mu.Lock()
+	worker.workbuddySnapshot = map[string]workBuddyGlobalEntry{
+		"a": {observedAt: now, expiresAt: []time.Time{now.Add(time.Minute), now.Add(20 * time.Minute)}},
+		"b": {observedAt: now, expiresAt: []time.Time{now.Add(10 * time.Minute)}},
+	}
+	worker.mu.Unlock()
+	candidates := []pluginapi.SchedulerAuthCandidate{{ID: "a", Provider: "freetier"}, {ID: "b", Provider: "freetier"}}
+	if got, ok := worker.selectWorkBuddyGlobalExpiry(candidates, now); !ok || got != "a" {
+		t.Fatalf("initial pick = %q %v, want a", got, ok)
+	}
+	if got, ok := worker.selectWorkBuddyGlobalExpiry(candidates, now.Add(2*time.Minute)); !ok || got != "b" {
+		t.Fatalf("pick after first expiry = %q %v, want b", got, ok)
+	}
+	if got, ok := worker.selectWorkBuddyGlobalExpiry(candidates, now.Add(11*time.Minute)); !ok || got != "a" {
+		t.Fatalf("pick after second expiry = %q %v, want a", got, ok)
 	}
 }
 

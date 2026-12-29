@@ -15,11 +15,10 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-// workBuddyGlobalEntry is one eligible WorkBuddy Global account's earliest qualifying expiry.
-// Only entries with positive remaining target credits and a future expiry are stored.
+// workBuddyGlobalEntry holds qualifying package expiries from one observation.
 type workBuddyGlobalEntry struct {
 	observedAt time.Time
-	expiresAt  time.Time
+	expiresAt  []time.Time
 }
 
 // workBuddyGlobalVendor reports whether vendor is an explicit WorkBuddy Global vendor ID.
@@ -225,23 +224,24 @@ func workBuddyTargetPackage(name string) bool {
 	}
 }
 
-// workBuddyTargetExpiry returns the minimum future expiry among target packages with positive
-// remaining credits. Bonus Pack, zero-remaining, missing-expiry and past-expiry packs never
-// qualify and do not make an account ineligible when another target pack qualifies.
-func workBuddyTargetExpiry(packages []freetier.PackageCredit, now time.Time) (time.Time, bool) {
-	var best time.Time
+func workBuddyTargetExpiries(packages []freetier.PackageCredit, now time.Time) []time.Time {
+	var expiries []time.Time
 	for _, pkg := range packages {
-		if !workBuddyTargetPackage(pkg.Name) || !(pkg.Remain > 0) || pkg.ExpiresAt.IsZero() {
-			continue
-		}
-		if !pkg.ExpiresAt.After(now) {
-			continue
-		}
-		if best.IsZero() || pkg.ExpiresAt.Before(best) {
-			best = pkg.ExpiresAt
+		if workBuddyTargetPackage(pkg.Name) && pkg.Remain > 0 && pkg.ExpiresAt.After(now) {
+			expiries = append(expiries, pkg.ExpiresAt)
 		}
 	}
-	return best, !best.IsZero()
+	return expiries
+}
+
+func earliestWorkBuddyExpiry(expiries []time.Time, now time.Time) time.Time {
+	var best time.Time
+	for _, expiry := range expiries {
+		if expiry.After(now) && (best.IsZero() || expiry.Before(best)) {
+			best = expiry
+		}
+	}
+	return best
 }
 
 func (w *Worker) workBuddyCycleActive(gen uint64) bool {
@@ -337,11 +337,11 @@ func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, 
 		if !outcome.ok {
 			continue
 		}
-		expiry, okExpiry := workBuddyTargetExpiry(outcome.packages, outcome.observedAt)
-		if !okExpiry {
+		expiries := workBuddyTargetExpiries(outcome.packages, outcome.observedAt)
+		if len(expiries) == 0 {
 			continue
 		}
-		next[outcome.id] = workBuddyGlobalEntry{observedAt: outcome.observedAt, expiresAt: expiry}
+		next[outcome.id] = workBuddyGlobalEntry{observedAt: outcome.observedAt, expiresAt: expiries}
 	}
 	return next
 }
@@ -396,17 +396,18 @@ func (w *Worker) selectWorkBuddyGlobalExpiry(candidates []pluginapi.SchedulerAut
 		if entry.observedAt.IsZero() || now.Sub(entry.observedAt) > maxAge {
 			continue
 		}
-		if entry.expiresAt.IsZero() || !entry.expiresAt.After(now) {
+		expiry := earliestWorkBuddyExpiry(entry.expiresAt, now)
+		if expiry.IsZero() {
 			continue
 		}
 		if !found ||
-			entry.expiresAt.Before(bestExpiry) ||
-			(entry.expiresAt.Equal(bestExpiry) && (candidate.Priority > bestPriority ||
+			expiry.Before(bestExpiry) ||
+			(expiry.Equal(bestExpiry) && (candidate.Priority > bestPriority ||
 				(candidate.Priority == bestPriority && candidate.ID < bestID))) {
 			found = true
 			bestID = candidate.ID
 			bestPriority = candidate.Priority
-			bestExpiry = entry.expiresAt
+			bestExpiry = expiry
 		}
 	}
 	return bestID, found
