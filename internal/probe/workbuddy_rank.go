@@ -59,17 +59,6 @@ func workBuddyConsoleNamedPackages(packages []freetier.PackageCredit) []freetier
 	return out
 }
 
-func workBuddyCapacityPresent(pkg freetier.PackageCredit) bool {
-	return pkg.CapacityPresent
-}
-
-func workBuddyCapacityBetter(candidate, current freetier.PackageCredit) bool {
-	if candidate.CapacityTotal != current.CapacityTotal {
-		return candidate.CapacityTotal > current.CapacityTotal
-	}
-	return candidate.CapacityRemain > current.CapacityRemain
-}
-
 // WorkBuddyRemainingBarNames is the console Remaining column order. The last
 // name is display-only and never a ranking target.
 var WorkBuddyRemainingBarNames = []string{
@@ -88,50 +77,64 @@ func workBuddyPackageByName(packages []freetier.PackageCredit, name string) (fre
 	return freetier.PackageCredit{}, false
 }
 
-func workBuddyCapacityPackageByName(packages []freetier.PackageCredit, name string) (freetier.PackageCredit, bool) {
+func finiteRemainTotal(remain, total float64) (float64, float64) {
+	if math.IsNaN(remain) {
+		remain = 0
+	}
+	if math.IsNaN(total) {
+		total = 0
+	}
+	return remain, total
+}
+
+// workBuddySumNamedPackage SUMs ranking Remain/Total (packageRemainUsed) of every
+// same-name row in this observation. Present when at least one contributing row
+// exists, including verified 0. Missing/null Capacity does not apply. Do not
+// invent a name that is not in the observation, and do not pick largest Capacity.
+func workBuddySumNamedPackage(packages []freetier.PackageCredit, name string) (freetier.PackageCredit, bool) {
 	want := strings.ToLower(strings.TrimSpace(name))
-	var best freetier.PackageCredit
+	var remain, total float64
+	var expiresAt time.Time
 	found := false
 	for _, pkg := range packages {
-		if strings.ToLower(strings.TrimSpace(pkg.Name)) != want || !workBuddyCapacityPresent(pkg) {
+		if strings.ToLower(strings.TrimSpace(pkg.Name)) != want {
 			continue
 		}
-		if !found || workBuddyCapacityBetter(pkg, best) {
-			best = pkg
-			found = true
+		found = true
+		rowRemain, rowTotal := finiteRemainTotal(pkg.Remain, pkg.Total)
+		remain += rowRemain
+		total += rowTotal
+		if !pkg.ExpiresAt.IsZero() && (expiresAt.IsZero() || pkg.ExpiresAt.Before(expiresAt)) {
+			expiresAt = pkg.ExpiresAt
 		}
 	}
-	return best, found
+	if !found {
+		return freetier.PackageCredit{}, false
+	}
+	return freetier.PackageCredit{
+		Name:            name,
+		Remain:          remain,
+		Total:           total,
+		ExpiresAt:       expiresAt,
+		CapacityRemain:  remain,
+		CapacityTotal:   total,
+		CapacityPresent: true,
+	}, true
 }
 
 // WorkBuddyConsolePackages returns the three remaining-bar packages in display
-// order from this observation only. Remain/Total on the returned rows are
-// Capacity remain/size. Ranking Remain/Total on the observation are unchanged.
-// A missing Capacity meter is CapacityPresent=false with zero remain/total;
-// totals are never invented from CycleCapacity. Duplicate names keep the
-// largest CapacityTotal, then remain, within this observation's Packages.
+// order from this observation only. Remain/Total on the returned rows are the
+// SUM of ranking Remain/Total (packageRemainUsed: Cycle when CycleCapacitySize>0,
+// else Capacity) across every same-name PackageCredit. Ranking Remain/Total on
+// the observation stay per-row and are unchanged. A missing name is
+// CapacityPresent=false with zero remain/total; do not invent rows. Duplicate
+// names SUM; they are not reduced to the largest CapacityTotal.
 func WorkBuddyConsolePackages(o WorkBuddyObservation) []freetier.PackageCredit {
 	packages := cloneWorkBuddyPackages(o.Packages)
 	out := make([]freetier.PackageCredit, 0, len(WorkBuddyRemainingBarNames))
 	for _, name := range WorkBuddyRemainingBarNames {
-		if pkg, found := workBuddyCapacityPackageByName(packages, name); found {
-			remain := pkg.CapacityRemain
-			total := pkg.CapacityTotal
-			if math.IsNaN(remain) {
-				remain = 0
-			}
-			if math.IsNaN(total) {
-				total = 0
-			}
-			out = append(out, freetier.PackageCredit{
-				Name:            name,
-				Remain:          remain,
-				Total:           total,
-				ExpiresAt:       pkg.ExpiresAt,
-				CapacityRemain:  remain,
-				CapacityTotal:   total,
-				CapacityPresent: true,
-			})
+		if pkg, found := workBuddySumNamedPackage(packages, name); found {
+			out = append(out, pkg)
 			continue
 		}
 		out = append(out, freetier.PackageCredit{Name: name, CapacityPresent: false})

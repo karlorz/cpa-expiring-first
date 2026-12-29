@@ -179,7 +179,7 @@ const StatusHTML = `<!doctype html>
       <div>
         <h2>WorkBuddy Global <span class="pill expiry">expiry-first</span></h2>
         <p class="muted">Single-provider picks, ranked by applied fill-first / usage queue of remaining <strong>Free Plan Subscription</strong> or <strong>Check-in Bonus Credits</strong>. Remaining shows those two plus <strong>Bonus Pack</strong> (display only).</p>
-        <p class="muted">Remaining is that account's OAuth 资源包明细 Capacity remain/size.</p>
+        <p class="muted">Remaining is that account's OAuth 资源包明细: SUM of same-name packageRemainUsed remain/total.</p>
       </div>
       <div class="pill info">freetier / workbuddyglobal · in-memory snapshot</div>
     </div>
@@ -870,12 +870,19 @@ const StatusHTML = `<!doctype html>
     (account.packages || []).forEach(function (pkg) {
       var key = String(pkg && pkg.name ? pkg.name : '').toLowerCase().replace(/^\s+|\s+$/g, '');
       if (!key) { return; }
-      var prev = byName[key];
-      var total = Number(pkg.total);
       var remain = Number(pkg.remain);
-      if (!prev || total > Number(prev.total) || (total === Number(prev.total) && remain > Number(prev.remain))) {
+      var total = Number(pkg.total);
+      if (!isFinite(remain)) { remain = 0; }
+      if (!isFinite(total)) { total = 0; }
+      var prev = byName[key];
+      if (!prev) {
         byName[key] = pkg;
+        return;
       }
+      prev.remain = Number(prev.remain) + remain;
+      prev.total = Number(prev.total) + total;
+      if (pkg.present === true) { prev.present = true; }
+      prev.remaining_percent = null;
     });
     workBuddyBarNames.forEach(function (name) {
       var pkg = byName[name.toLowerCase()] || {};

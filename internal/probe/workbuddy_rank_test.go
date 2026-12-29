@@ -128,7 +128,7 @@ func TestWorkBuddyConsolePackagesAlwaysThreeBars(t *testing.T) {
 	}
 }
 
-func TestWorkBuddyConsolePackagesPicksLargestCapacityDuplicate(t *testing.T) {
+func TestWorkBuddyConsolePackagesSumsSameNameRemain(t *testing.T) {
 	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
 	soon := now.Add(time.Hour)
 	later := now.Add(48 * time.Hour)
@@ -137,24 +137,28 @@ func TestWorkBuddyConsolePackagesPicksLargestCapacityDuplicate(t *testing.T) {
 		Remain: 5, Total: 25, ExpiresAt: soon, Eligible: true,
 		Packages: []freetier.PackageCredit{
 			wbCap("Check-in Bonus Credits", 5, 25, 5, 25, soon),
-			wbCap("Check-in Bonus Credits", 0, 25, 55, 425, later),
+			wbCap("Check-in Bonus Credits", 40, 400, 55, 425, later),
 			wbCap("Free Plan Subscription", 0, 25, 79, 100, later),
-			wbCap("Bonus Pack", 0, 30, 450, 480, later),
+			wbCap("Bonus Pack", 30, 30, 30, 30, later),
+			wbCap("Bonus Pack", 420, 450, 420, 450, later),
 		},
 	}
 	bars := WorkBuddyConsolePackages(obs)
-	if bars[0].Remain != 79 || bars[0].Total != 100 || !bars[0].CapacityPresent {
-		t.Fatalf("FPS bar = %+v, want 79/100", bars[0])
+	if bars[0].Remain != 0 || bars[0].Total != 25 || !bars[0].CapacityPresent {
+		t.Fatalf("FPS bar = %+v, want ranking SUM 0/25 present", bars[0])
 	}
-	if bars[1].Remain != 55 || bars[1].Total != 425 || !bars[1].CapacityPresent {
-		t.Fatalf("Check-in bar = %+v, want 55/425 not 0/25", bars[1])
+	if bars[1].Remain != 45 || bars[1].Total != 425 || !bars[1].CapacityPresent {
+		t.Fatalf("Check-in bar = %+v, want SUM 5/25+40/400 = 45/425", bars[1])
 	}
-	if bars[2].Remain != 450 || bars[2].Total != 480 {
-		t.Fatalf("Bonus Pack bar = %+v, want 450/480", bars[2])
+	if bars[2].Remain != 450 || bars[2].Total != 480 || !bars[2].CapacityPresent {
+		t.Fatalf("Bonus Pack bar = %+v, want SUM 30/30+420/450 = 450/480", bars[2])
 	}
 	pkg, ok := workBuddyRankPackage(obs.Packages, now)
 	if !ok || pkg.Name != "Check-in Bonus Credits" || pkg.Remain != 5 || pkg.Total != 25 {
 		t.Fatalf("rank package = %+v %v, want sooner cycle Check-in 5/25", pkg, ok)
+	}
+	if got := workBuddyQualifyingPackages(obs.Packages, now); len(got) != 2 {
+		t.Fatalf("qualifying = %+v, want both Check-in rows with Remain>0", got)
 	}
 }
 
@@ -189,8 +193,8 @@ func TestRankWorkBuddyCycleExhaustedFPSIneligibleCapacityBarPresent(t *testing.T
 		t.Fatalf("row 2 = %+v, want cycle-exhausted FPS fill-first 0", ranked[1])
 	}
 	bars := WorkBuddyConsolePackages(ranked[1].Observation)
-	if bars[0].Remain != 79 || bars[0].Total != 100 || !bars[0].CapacityPresent {
-		t.Fatalf("exhausted FPS Remaining bar = %+v, want 79/100 present", bars[0])
+	if bars[0].Remain != 0 || bars[0].Total != 25 || !bars[0].CapacityPresent {
+		t.Fatalf("exhausted FPS Remaining bar = %+v, want ranking SUM 0/25 present", bars[0])
 	}
 }
 
@@ -203,7 +207,7 @@ func TestRankWorkBuddyKeepsSoonerSmallerCycleCheckin(t *testing.T) {
 		Remain: 5, Total: 25, ExpiresAt: soon, Eligible: true,
 		Packages: []freetier.PackageCredit{
 			wbCap("Check-in Bonus Credits", 5, 25, 5, 25, soon),
-			wbCap("Check-in Bonus Credits", 0, 25, 55, 425, later),
+			wbCap("Check-in Bonus Credits", 40, 400, 55, 425, later),
 			wbCap("Bonus Pack", 99999, 99999, 99999, 99999, later),
 		},
 	}}
@@ -215,8 +219,8 @@ func TestRankWorkBuddyKeepsSoonerSmallerCycleCheckin(t *testing.T) {
 		t.Fatalf("ranking remain = %v/%v, want sooner cycle 5/25", ranked[0].Observation.Remain, ranked[0].Observation.Total)
 	}
 	bars := WorkBuddyConsolePackages(ranked[0].Observation)
-	if bars[1].Remain != 55 || bars[1].Total != 425 {
-		t.Fatalf("Check-in bar = %+v, want Capacity 55/425", bars[1])
+	if bars[1].Remain != 45 || bars[1].Total != 425 {
+		t.Fatalf("Check-in bar = %+v, want SUM 45/425", bars[1])
 	}
 	if _, ok := workBuddyRankPackage(obs[0].Packages, now); !ok {
 		t.Fatal("sooner smaller-total cycle row was dropped from ranking")
@@ -256,10 +260,10 @@ func TestRankWorkBuddyPerAccountCapacityBarsStayDistinct(t *testing.T) {
 	usedBars := WorkBuddyConsolePackages(ranked[0].Observation)
 	emptyBars := WorkBuddyConsolePackages(ranked[1].Observation)
 	if usedBars[0].Remain != 79 || usedBars[0].Total != 100 || !usedBars[0].CapacityPresent {
-		t.Fatalf("used FPS Remaining = %+v, want 79/100", usedBars[0])
+		t.Fatalf("used FPS Remaining = %+v, want ranking 79/100", usedBars[0])
 	}
-	if emptyBars[0].Remain != 0 || emptyBars[0].Total != 100 || !emptyBars[0].CapacityPresent {
-		t.Fatalf("other FPS Remaining = %+v, want 0/100 present", emptyBars[0])
+	if emptyBars[0].Remain != 25 || emptyBars[0].Total != 25 || !emptyBars[0].CapacityPresent {
+		t.Fatalf("other FPS Remaining = %+v, want ranking 25/25 present", emptyBars[0])
 	}
 }
 
@@ -294,41 +298,91 @@ func TestRankWorkBuddySharedPackagesSliceIsCopied(t *testing.T) {
 	}
 }
 
-func TestRankWorkBuddyMatchingCapacityStillDisplaysPerObservation(t *testing.T) {
+func TestRankWorkBuddyIdenticalPackageListsKeepIdenticalRemaining(t *testing.T) {
 	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
 	expiry := now.Add(48 * time.Hour)
-	sameBars := func(remain, total float64) []freetier.PackageCredit {
-		return []freetier.PackageCredit{
-			wbCap("Free Plan Subscription", remain, total, 100, 100, expiry),
-			wbCap("Check-in Bonus Credits", 0, 25, 0, 75, expiry),
-			wbCap("Bonus Pack", 30, 30, 30, 30, expiry),
-		}
+	sameBars := []freetier.PackageCredit{
+		wbCap("Free Plan Subscription", 100, 100, 100, 100, expiry),
+		wbCap("Check-in Bonus Credits", 0, 75, 0, 75, expiry),
+		wbCap("Bonus Pack", 30, 30, 30, 30, expiry),
 	}
 	obs := []WorkBuddyObservation{
 		{
 			AuthID: "used-fps.json", ObservedAt: now, PackageName: "Free Plan Subscription",
-			Remain: 79, Total: 100, ExpiresAt: expiry, Eligible: true, Packages: sameBars(79, 100),
+			Remain: 100, Total: 100, ExpiresAt: expiry, Eligible: true, Packages: sameBars,
 		},
 		{
-			AuthID: "exhausted.json", ObservedAt: now, PackageName: "Free Plan Subscription",
-			Remain: 0, Total: 100, ExpiresAt: expiry, Eligible: false, Packages: sameBars(0, 100),
+			AuthID: "other.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 100, Total: 100, ExpiresAt: expiry.Add(time.Hour), Eligible: true, Packages: sameBars,
 		},
 	}
 	ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, true)
-	if ranked[0].FillFirst != 100 || ranked[1].FillFirst != 0 {
-		t.Fatalf("fill-first = %+v, want 100 then 0", ranked)
+	if len(ranked) != 2 || ranked[0].FillFirst != 100 || ranked[1].FillFirst != 99 {
+		t.Fatalf("fill-first = %+v, want 100 then 99", ranked)
 	}
-	if ranked[0].Observation.Remain != 79 || ranked[0].Observation.Total != 100 {
-		t.Fatalf("ranking remain = %+v, want CycleCapacity 79/100", ranked[0].Observation)
+	first := WorkBuddyConsolePackages(ranked[0].Observation)
+	second := WorkBuddyConsolePackages(ranked[1].Observation)
+	if first[0].Remain != 100 || first[0].Total != 100 || first[1].Remain != 0 || first[1].Total != 75 || first[2].Remain != 30 || first[2].Total != 30 {
+		t.Fatalf("first Remaining = %+v, want 100/100 0/75 30/30", first)
 	}
-	for _, row := range ranked {
-		bars := WorkBuddyConsolePackages(row.Observation)
-		if !bars[0].CapacityPresent || bars[0].Remain != 100 || bars[0].Total != 100 {
-			t.Fatalf("%s Remaining = %+v, want present 100/100 even when fingerprints match", row.Observation.AuthID, bars[0])
-		}
-		if bars[0].Remain == row.Observation.Remain && row.Observation.Remain == 79 {
-			t.Fatal("Remaining was filled from CycleCapacity ranking remain")
-		}
+	if second[0].Remain != first[0].Remain || second[0].Total != first[0].Total ||
+		second[1].Remain != first[1].Remain || second[1].Total != first[1].Total ||
+		second[2].Remain != first[2].Remain || second[2].Total != first[2].Total {
+		t.Fatalf("identical package lists produced different Remaining: %+v vs %+v", first, second)
+	}
+}
+
+func TestRankWorkBuddyRemainingSumCanMatchWhileRankingRemainDiffers(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	soon := now.Add(time.Hour)
+	later := now.Add(48 * time.Hour)
+	obs := []WorkBuddyObservation{
+		{
+			AuthID: "sooner-small.json", ObservedAt: now, PackageName: "Check-in Bonus Credits",
+			Remain: 5, Total: 25, ExpiresAt: soon, Eligible: true,
+			Packages: []freetier.PackageCredit{
+				wbCap("Check-in Bonus Credits", 5, 25, 5, 25, soon),
+				wbCap("Check-in Bonus Credits", 40, 400, 40, 400, later),
+			},
+		},
+		{
+			AuthID: "sooner-large.json", ObservedAt: now, PackageName: "Check-in Bonus Credits",
+			Remain: 40, Total: 400, ExpiresAt: soon, Eligible: true,
+			Packages: []freetier.PackageCredit{
+				wbCap("Check-in Bonus Credits", 40, 400, 40, 400, soon),
+				wbCap("Check-in Bonus Credits", 5, 25, 5, 25, later),
+			},
+		},
+	}
+	ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, true)
+	if ranked[0].Observation.Remain == ranked[1].Observation.Remain {
+		t.Fatalf("ranking remain = %+v, want Cycle remain to differ", ranked)
+	}
+	first := WorkBuddyConsolePackages(ranked[0].Observation)
+	second := WorkBuddyConsolePackages(ranked[1].Observation)
+	if first[1].Remain != 45 || first[1].Total != 425 || second[1].Remain != 45 || second[1].Total != 425 {
+		t.Fatalf("Remaining Check-in = %+v / %+v, want SUM 45/425 on both", first[1], second[1])
+	}
+}
+
+func TestWorkBuddyConsolePackagesOmittedNameIsNotSupplied(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	obs := WorkBuddyObservation{
+		AuthID: "fps-only.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+		Remain: 10, Total: 25, ExpiresAt: now.Add(time.Hour), Eligible: true,
+		Packages: []freetier.PackageCredit{
+			{Name: "Free Plan Subscription", Remain: 10, Total: 25, ExpiresAt: now.Add(time.Hour)},
+		},
+	}
+	bars := WorkBuddyConsolePackages(obs)
+	if !bars[0].CapacityPresent || bars[0].Remain != 10 || bars[0].Total != 25 {
+		t.Fatalf("FPS with omitted Capacity = %+v, want ranking SUM 10/25 present", bars[0])
+	}
+	if bars[1].CapacityPresent || bars[1].Name != "Check-in Bonus Credits" || bars[1].Remain != 0 || bars[1].Total != 0 {
+		t.Fatalf("absent Check-in = %+v, want Not supplied", bars[1])
+	}
+	if bars[2].CapacityPresent || bars[2].Name != "Bonus Pack" {
+		t.Fatalf("absent Bonus Pack = %+v, want Not supplied", bars[2])
 	}
 }
 

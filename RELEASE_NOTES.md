@@ -1,3 +1,7 @@
+## v0.3.43
+
+- WorkBuddy Global Remaining bars SUM same-name `packageRemainUsed` remain/total inside one observation, matching FreeTier OAuth 资源包明细. Cycle remain/size is used when `CycleCapacitySize > 0`, otherwise Capacity. Duplicate Check-in rows 5/25 and 40/400 display 45/425; Bonus Pack rows 30/30 and 420/450 display 450/480. Ranking, picks, fill-first 100/99/98, and `PatchPriority` stay per-row Cycle Remain>0 with future expiry; Bonus Pack stays display-only. Missing names stay **Not supplied**. Identical package lists still show identical Remaining; the live identical-across-accounts fingerprint remains possible.
+
 ## v0.3.42
 
 - WorkBuddy Global Remaining bars are that account's OAuth 资源包明细 Capacity remain/size. Each observation keeps its own `Packages` copy from that credential's meter `Accounts[]`. Duplicate same-name display rows still keep the largest CapacitySize **within that observation only**. Matching Capacity across accounts is displayed when that observation supplied it. Missing or null Capacity remain/size is **Not supplied**. Remaining is never filled from CycleCapacity ranking remain.
