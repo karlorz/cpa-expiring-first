@@ -19,8 +19,11 @@ const maxPersonalPackagePageSize = 100
 // when the package expiry is missing or unparseable. Remain/Total are packageRemainUsed ranking
 // inputs (CycleCapacity when CycleCapacitySize > 0, else Capacity); missing cycle remain/size
 // still decode as 0 on that ranking path. DisplayRemain, DisplayTotal, and DisplayPresent are
-// Remaining-bar meters and are never ranking inputs: present only when the selected pair is
-// both explicit JSON numbers (CycleCapacity remain/size, else Capacity remain/size).
+// Remaining-bar meters and are never ranking inputs. Display is present only after the selected
+// source pair is complete: explicit CycleCapacitySize > 0 requires explicit CycleCapacityRemain
+// (missing/null remain is unknown even if Capacity exists); CycleCapacitySize missing or <= 0
+// uses the explicit Capacity pair. Nil cycle size is not treated as 0 for source selection.
+// Display numbers reuse packageRemainUsed after that presence check, including CycleCapacityUsed.
 // CapacityRemain, CapacityTotal, and CapacityPresent stay the Capacity-only meter.
 // Total is the ranking package size when the meter reported one; zero means the ranking
 // remaining percent cannot be computed.
@@ -216,16 +219,27 @@ func packageCapacityRemainSize(account billingResourceAccount) (remain, size int
 	return remain, size, true
 }
 
-// packageDisplayRemainSize is the Remaining-bar pair for one Accounts[] row. Present only
-// when the selected pair is both explicit JSON numbers: CycleCapacity remain/size if both
-// are set, otherwise Capacity remain/size. A missing or null field on the selected pair
-// does not contribute. Ranking packageRemainUsed still treats missing cycle remain/size as 0.
+// packageDisplayRemainSize is the Remaining-bar pair for one Accounts[] row.
+// Select the source pair first, then reuse packageRemainUsed for the numbers:
+//   - explicit CycleCapacitySize > 0 requires explicit CycleCapacityRemain;
+//     missing or null remain is unknown even if Capacity exists.
+//   - CycleCapacitySize missing or <= 0 uses the explicit Capacity pair.
+//
+// Nil cycle size is not treated as 0 for source selection. Ranking
+// packageRemainUsed still treats missing cycle remain/size as 0.
 func packageDisplayRemainSize(account billingResourceAccount) (remain, size int64, present bool) {
-	if account.CycleCapacitySize != nil && account.CycleCapacityRemain != nil {
-		remain, size = clampRemainSize(*account.CycleCapacityRemain, *account.CycleCapacitySize)
+	if account.CycleCapacitySize != nil && *account.CycleCapacitySize > 0 {
+		if account.CycleCapacityRemain == nil {
+			return 0, 0, false
+		}
+		remain, _, size = packageRemainUsed(account)
 		return remain, size, true
 	}
-	return packageCapacityRemainSize(account)
+	if account.CapacitySize == nil || account.CapacityRemain == nil {
+		return 0, 0, false
+	}
+	remain, _, size = packageRemainUsed(account)
+	return remain, size, true
 }
 
 func clampRemainSize(remain, size int64) (int64, int64) {

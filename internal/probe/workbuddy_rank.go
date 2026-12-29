@@ -134,11 +134,14 @@ func workBuddySumNamedPackage(packages []freetier.PackageCredit, name string) (f
 
 // WorkBuddyConsolePackages returns the three remaining-bar packages in display
 // order from this observation only. Remain/Total on the returned rows are the
-// SUM of display remain/total (Cycle pair when both cycle fields are explicit
-// JSON numbers, else Capacity pair) across every same-name PackageCredit.
-// Ranking Remain/Total on the observation stay per-row packageRemainUsed and
-// are unchanged. A missing name, an incomplete same-name row, or no
-// display-present rows is CapacityPresent=false with zero remain/total.
+// SUM of display remain/total across every same-name PackageCredit. Display
+// numbers reuse packageRemainUsed after the selected pair is complete: Cycle
+// when explicit CycleCapacitySize > 0 and CycleCapacityRemain is present, else
+// Capacity when CycleCapacitySize is missing or <= 0. Incomplete cycle stay
+// unknown even if Capacity exists. Ranking Remain/Total on the observation stay
+// per-row packageRemainUsed and are unchanged. A missing name, an incomplete
+// same-name row, or no display-present rows is CapacityPresent=false with zero
+// remain/total.
 func WorkBuddyConsolePackages(o WorkBuddyObservation) []freetier.PackageCredit {
 	packages := cloneWorkBuddyPackages(o.Packages)
 	out := make([]freetier.PackageCredit, 0, len(WorkBuddyRemainingBarNames))
