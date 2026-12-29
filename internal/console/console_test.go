@@ -1400,11 +1400,14 @@ func TestStatusViewWorkBuddyRemainingBarsIncludeBonusPack(t *testing.T) {
 	if !strings.Contains(fn, "left <= 15") {
 		t.Fatal("HTML remaining cell does not warn ranked packages at 15 percent left")
 	}
-	if !strings.Contains(StatusHTML, "Remaining is OAuth") || !strings.Contains(StatusHTML, "function workBuddyAccountCard") {
+	if !strings.Contains(StatusHTML, "Remaining is that account's OAuth") || !strings.Contains(StatusHTML, "function workBuddyAccountCard") {
 		t.Fatal("page missing Capacity source note or stacked WorkBuddy account cards")
 	}
 	if !strings.Contains(StatusHTML, "#workbuddy-accounts .table-wrap { display: none; }") {
 		t.Fatal("narrow WorkBuddy table is not replaced by stacked cards")
+	}
+	if !strings.Contains(StatusHTML, "wb-remain-stack") || !strings.Contains(StatusHTML, "#workbuddy-global .wb-remain-label { flex-direction: column;") {
+		t.Fatal("narrow Remaining is not stacked so remain/size can clip")
 	}
 }
 
@@ -1436,6 +1439,72 @@ func TestStatusViewWorkBuddyAbsentBonusPackIsNotZeroPercent(t *testing.T) {
 	fn := workBuddyRemainingCellJS()
 	if !strings.Contains(fn, "Not supplied") {
 		t.Fatal("missing package UI still renders as 0%")
+	}
+}
+
+func TestStatusViewWorkBuddyPerAccountRemainingBars(t *testing.T) {
+	handler, sources := newTestHandler()
+	expiry := now.Add(48 * time.Hour)
+	sources.workbuddyObs = []probe.WorkBuddyObservation{
+		{
+			AuthID: "used-fps.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 79, Total: 100, ExpiresAt: expiry, Eligible: true,
+			Packages: []freetier.PackageCredit{
+				wbCap("Free Plan Subscription", 79, 100, 79, 100, expiry),
+			},
+		},
+		{
+			AuthID: "empty-fps.json", ObservedAt: now, PackageName: "Check-in Bonus Credits",
+			Remain: 25, Total: 25, ExpiresAt: expiry, Eligible: true,
+			Packages: []freetier.PackageCredit{
+				wbCap("Free Plan Subscription", 25, 25, 0, 100, expiry),
+				wbCap("Check-in Bonus Credits", 25, 25, 25, 25, expiry),
+			},
+		},
+	}
+	wb := handler.statusView(context.Background()).WorkBuddyGlobal
+	if len(wb.Accounts) != 2 || wb.Accounts[0].AuthID != "used-fps.json" || wb.Accounts[0].FillFirst != 100 {
+		t.Fatalf("accounts = %+v, want used FPS fill-first 100", wb.Accounts)
+	}
+	if wb.Accounts[1].AuthID != "empty-fps.json" || wb.Accounts[1].FillFirst != 99 {
+		t.Fatalf("second = %+v, want unused Check-in fill-first 99", wb.Accounts[1])
+	}
+	if wb.Accounts[0].Packages[0].Remain != 79 || wb.Accounts[0].Packages[0].Total != 100 || !wb.Accounts[0].Packages[0].Present {
+		t.Fatalf("used Remaining = %+v, want 79/100", wb.Accounts[0].Packages[0])
+	}
+	if wb.Accounts[1].Packages[0].Remain != 0 || wb.Accounts[1].Packages[0].Total != 100 || !wb.Accounts[1].Packages[0].Present {
+		t.Fatalf("empty Remaining = %+v, want 0/100 present", wb.Accounts[1].Packages[0])
+	}
+}
+
+func TestStatusViewWorkBuddyMatchingCapacityStillDisplays(t *testing.T) {
+	handler, sources := newTestHandler()
+	expiry := now.Add(48 * time.Hour)
+	capacityBars := func(remain, total float64) []freetier.PackageCredit {
+		return []freetier.PackageCredit{
+			wbCap("Free Plan Subscription", remain, total, 100, 100, expiry),
+			wbCap("Check-in Bonus Credits", 0, 25, 0, 75, expiry),
+			wbCap("Bonus Pack", 30, 30, 30, 30, expiry),
+		}
+	}
+	sources.workbuddyObs = []probe.WorkBuddyObservation{
+		{
+			AuthID: "used.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 79, Total: 100, ExpiresAt: expiry, Eligible: true, Packages: capacityBars(79, 100),
+		},
+		{
+			AuthID: "exhausted.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 0, Total: 100, ExpiresAt: expiry, Eligible: false, Packages: capacityBars(0, 100),
+		},
+	}
+	wb := handler.statusView(context.Background()).WorkBuddyGlobal
+	if wb.Accounts[0].Remain != 79 || wb.Accounts[0].FillFirst != 100 || wb.Accounts[1].FillFirst != 0 {
+		t.Fatalf("ranking = %+v, want 79/100 fill-first 100 then exhausted 0", wb.Accounts)
+	}
+	for _, row := range wb.Accounts {
+		if !row.Packages[0].Present || row.Packages[0].Remain != 100 || row.Packages[0].Total != 100 {
+			t.Fatalf("%s Remaining = %+v, want present 100/100", row.AuthID, row.Packages[0])
+		}
 	}
 }
 

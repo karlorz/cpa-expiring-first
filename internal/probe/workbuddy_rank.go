@@ -30,6 +30,15 @@ type workBuddyRankKey struct {
 	expiry   time.Time
 }
 
+func cloneWorkBuddyPackages(packages []freetier.PackageCredit) []freetier.PackageCredit {
+	if packages == nil {
+		return nil
+	}
+	out := make([]freetier.PackageCredit, len(packages))
+	copy(out, packages)
+	return out
+}
+
 func workBuddyQualifyingPackages(packages []freetier.PackageCredit, now time.Time) []freetier.PackageCredit {
 	var out []freetier.PackageCredit
 	for _, pkg := range packages {
@@ -96,12 +105,13 @@ func workBuddyCapacityPackageByName(packages []freetier.PackageCredit, name stri
 }
 
 // WorkBuddyConsolePackages returns the three remaining-bar packages in display
-// order. Remain/Total on the returned rows are Capacity remain/size. Ranking
-// Remain/Total on the observation are unchanged. A missing Capacity meter is
-// CapacityPresent=false with zero remain/total; totals are never invented from
-// CycleCapacity. Duplicate names keep the largest CapacityTotal, then remain.
+// order from this observation only. Remain/Total on the returned rows are
+// Capacity remain/size. Ranking Remain/Total on the observation are unchanged.
+// A missing Capacity meter is CapacityPresent=false with zero remain/total;
+// totals are never invented from CycleCapacity. Duplicate names keep the
+// largest CapacityTotal, then remain, within this observation's Packages.
 func WorkBuddyConsolePackages(o WorkBuddyObservation) []freetier.PackageCredit {
-	packages := append([]freetier.PackageCredit(nil), o.Packages...)
+	packages := cloneWorkBuddyPackages(o.Packages)
 	out := make([]freetier.PackageCredit, 0, len(WorkBuddyRemainingBarNames))
 	for _, name := range WorkBuddyRemainingBarNames {
 		if pkg, found := workBuddyCapacityPackageByName(packages, name); found {
@@ -245,6 +255,7 @@ func RankWorkBuddyObservations(obs []WorkBuddyObservation, now time.Time, maxAge
 		if strings.TrimSpace(observation.AuthID) == "" {
 			continue
 		}
+		observation.Packages = cloneWorkBuddyPackages(observation.Packages)
 		pkg, eligible := workBuddyRankPackageFromObservation(observation, now, maxAge)
 		if !eligible {
 			pkg = freetier.PackageCredit{Name: observation.PackageName, Remain: observation.Remain, Total: observation.Total, ExpiresAt: observation.ExpiresAt}

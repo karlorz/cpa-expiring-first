@@ -223,6 +223,115 @@ func TestRankWorkBuddyKeepsSoonerSmallerCycleCheckin(t *testing.T) {
 	}
 }
 
+func TestRankWorkBuddyPerAccountCapacityBarsStayDistinct(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	expiry := now.Add(48 * time.Hour)
+	obs := []WorkBuddyObservation{
+		{
+			AuthID: "used-fps.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 79, Total: 100, ExpiresAt: expiry, Eligible: true,
+			Packages: []freetier.PackageCredit{
+				wbCap("Free Plan Subscription", 79, 100, 79, 100, expiry),
+			},
+		},
+		{
+			AuthID: "empty-fps.json", ObservedAt: now, PackageName: "Check-in Bonus Credits",
+			Remain: 25, Total: 25, ExpiresAt: expiry, Eligible: true,
+			Packages: []freetier.PackageCredit{
+				wbCap("Free Plan Subscription", 25, 25, 0, 100, expiry),
+				wbCap("Check-in Bonus Credits", 25, 25, 25, 25, expiry),
+			},
+		},
+	}
+	ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, true)
+	if len(ranked) != 2 {
+		t.Fatalf("ranked = %+v", ranked)
+	}
+	if ranked[0].Observation.AuthID != "used-fps.json" || ranked[0].FillFirst != 100 || !ranked[0].Eligible {
+		t.Fatalf("row 1 = %+v, want used FPS fill-first 100", ranked[0])
+	}
+	if ranked[1].Observation.AuthID != "empty-fps.json" || ranked[1].FillFirst != 99 || !ranked[1].Eligible {
+		t.Fatalf("row 2 = %+v, want unused Check-in fill-first 99", ranked[1])
+	}
+	usedBars := WorkBuddyConsolePackages(ranked[0].Observation)
+	emptyBars := WorkBuddyConsolePackages(ranked[1].Observation)
+	if usedBars[0].Remain != 79 || usedBars[0].Total != 100 || !usedBars[0].CapacityPresent {
+		t.Fatalf("used FPS Remaining = %+v, want 79/100", usedBars[0])
+	}
+	if emptyBars[0].Remain != 0 || emptyBars[0].Total != 100 || !emptyBars[0].CapacityPresent {
+		t.Fatalf("other FPS Remaining = %+v, want 0/100 present", emptyBars[0])
+	}
+}
+
+func TestRankWorkBuddySharedPackagesSliceIsCopied(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	expiry := now.Add(48 * time.Hour)
+	shared := []freetier.PackageCredit{
+		wbCap("Free Plan Subscription", 79, 100, 79, 100, expiry),
+	}
+	obs := []WorkBuddyObservation{
+		{
+			AuthID: "a.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 79, Total: 100, ExpiresAt: expiry, Eligible: true, Packages: shared,
+		},
+		{
+			AuthID: "b.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 40, Total: 100, ExpiresAt: expiry.Add(time.Hour), Eligible: true, Packages: shared,
+		},
+	}
+	ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, true)
+	if len(ranked) != 2 || len(ranked[0].Observation.Packages) == 0 || len(ranked[1].Observation.Packages) == 0 {
+		t.Fatalf("ranked = %+v", ranked)
+	}
+	if &ranked[0].Observation.Packages[0] == &ranked[1].Observation.Packages[0] ||
+		&ranked[0].Observation.Packages[0] == &shared[0] ||
+		&obs[0].Packages[0] == &ranked[0].Observation.Packages[0] {
+		t.Fatal("RankWorkBuddyObservations reused a Packages backing array")
+	}
+	ranked[0].Observation.Packages[0].CapacityRemain = -1
+	if shared[0].CapacityRemain == -1 || ranked[1].Observation.Packages[0].CapacityRemain == -1 {
+		t.Fatal("mutating one ranked Packages slice changed another observation")
+	}
+}
+
+func TestRankWorkBuddyMatchingCapacityStillDisplaysPerObservation(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	expiry := now.Add(48 * time.Hour)
+	sameBars := func(remain, total float64) []freetier.PackageCredit {
+		return []freetier.PackageCredit{
+			wbCap("Free Plan Subscription", remain, total, 100, 100, expiry),
+			wbCap("Check-in Bonus Credits", 0, 25, 0, 75, expiry),
+			wbCap("Bonus Pack", 30, 30, 30, 30, expiry),
+		}
+	}
+	obs := []WorkBuddyObservation{
+		{
+			AuthID: "used-fps.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 79, Total: 100, ExpiresAt: expiry, Eligible: true, Packages: sameBars(79, 100),
+		},
+		{
+			AuthID: "exhausted.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 0, Total: 100, ExpiresAt: expiry, Eligible: false, Packages: sameBars(0, 100),
+		},
+	}
+	ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, true)
+	if ranked[0].FillFirst != 100 || ranked[1].FillFirst != 0 {
+		t.Fatalf("fill-first = %+v, want 100 then 0", ranked)
+	}
+	if ranked[0].Observation.Remain != 79 || ranked[0].Observation.Total != 100 {
+		t.Fatalf("ranking remain = %+v, want CycleCapacity 79/100", ranked[0].Observation)
+	}
+	for _, row := range ranked {
+		bars := WorkBuddyConsolePackages(row.Observation)
+		if !bars[0].CapacityPresent || bars[0].Remain != 100 || bars[0].Total != 100 {
+			t.Fatalf("%s Remaining = %+v, want present 100/100 even when fingerprints match", row.Observation.AuthID, bars[0])
+		}
+		if bars[0].Remain == row.Observation.Remain && row.Observation.Remain == 79 {
+			t.Fatal("Remaining was filled from CycleCapacity ranking remain")
+		}
+	}
+}
+
 func wbCap(name string, remain, total, capRemain, capTotal float64, exp time.Time) freetier.PackageCredit {
 	return freetier.PackageCredit{
 		Name:            name,
