@@ -56,7 +56,7 @@ func TestGlobalPersonalPackagesUsesFixedGlobalMeter(t *testing.T) {
 	if errFetch != nil {
 		t.Fatal(errFetch)
 	}
-	if len(pkgs) != 2 || pkgs[0].Remain != 125 || pkgs[1].Remain != 40 {
+	if len(pkgs) != 2 || pkgs[0].Remain != 125 || pkgs[0].Total != 500 || pkgs[1].Remain != 40 || pkgs[1].Total != 100 {
 		t.Fatalf("packages = %+v", pkgs)
 	}
 	wantExp := time.Date(2027, 1, 5, 4, 0, 0, 0, time.UTC) // 12:00 CST = 04:00 UTC

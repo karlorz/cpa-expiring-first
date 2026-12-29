@@ -99,6 +99,9 @@ type Sources interface {
 	ProbeInterval() time.Duration
 	// LastProbeAt is when the last probe cycle published its readings.
 	LastProbeAt() time.Time
+	// WorkBuddyObservations returns the separate in-memory WorkBuddy Global meter list,
+	// including exhausted accounts. It is never shared router quota.
+	WorkBuddyObservations() []probe.WorkBuddyObservation
 }
 
 // Handler serves the console routes.
@@ -343,6 +346,39 @@ type StatusView struct {
 	FailClosed           bool                  `json:"fail_closed"`
 	CombinedAccounts     []CombinedAccountView `json:"combined_accounts"`
 	FillFirstPins        []router.FillFirstPin `json:"fill_first_pins,omitempty"`
+	// WorkBuddyGlobal is the separate WorkBuddy Global expiry-first card. Codex combined_accounts
+	// never include these rows. Omitted from JSON only when the struct is empty; enabled=false
+	// hides the card without extra probing.
+	WorkBuddyGlobal WorkBuddyGlobalView `json:"workbuddy_global"`
+}
+
+// WorkBuddyGlobalView is the JSON shape of the WorkBuddy Global status card.
+type WorkBuddyGlobalView struct {
+	Enabled     bool                   `json:"enabled"`
+	Eligible    int                    `json:"eligible"`
+	Observed    int                    `json:"observed"`
+	Exhausted   int                    `json:"exhausted"`
+	PackageName string                 `json:"package_name,omitempty"`
+	PackageFull string                 `json:"package_full,omitempty"`
+	NextPick    *WorkBuddyAccountView  `json:"next_pick,omitempty"`
+	Accounts    []WorkBuddyAccountView `json:"accounts,omitempty"`
+}
+
+// WorkBuddyAccountView is one WorkBuddy Global row on the status page.
+type WorkBuddyAccountView struct {
+	Order        int        `json:"order"`
+	AuthID       string     `json:"auth_id"`
+	Label        string     `json:"label"`
+	ShortLabel   string     `json:"short_label,omitempty"`
+	Package      string     `json:"package"`
+	Remain       float64    `json:"remain"`
+	Total        float64    `json:"total"`
+	RemainingPct float64    `json:"remaining_percent"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
+	ExpiresIn    string     `json:"expires_in,omitempty"`
+	Eligible     bool       `json:"eligible"`
+	Next         bool       `json:"next_pick"`
+	State        string     `json:"state"`
 }
 
 // LiveView is Codex Live/Realtime pool usage and fill-first scheduling. Weekly and five-hour
@@ -675,6 +711,7 @@ func (h *Handler) statusView(ctx context.Context) StatusView {
 		FailClosed:         liveView.FailClosed,
 		CombinedAccounts:   combined,
 		FillFirstPins:      h.sources.Config().FillFirstPins(),
+		WorkBuddyGlobal:    h.workBuddyGlobalView(),
 		SelectedLabel:      chipLabel(combined, func(row CombinedAccountView) bool { return row.InUse || row.Selected }),
 		FirstPriorityLabel: chipLabel(combined, func(row CombinedAccountView) bool { return row.FirstPriority }),
 		NextLiveLabel:      chipLabel(combined, func(row CombinedAccountView) bool { return row.NextLive }),
@@ -690,6 +727,91 @@ func (h *Handler) statusView(ctx context.Context) StatusView {
 		view.PicksRanked += count.Ranked
 	}
 	return view
+}
+
+func (h *Handler) workBuddyGlobalView() WorkBuddyGlobalView {
+	cfg := h.sources.Config()
+	if !cfg.WorkBuddyGlobalExpiryFirst() {
+		return WorkBuddyGlobalView{}
+	}
+	now := h.now().UTC()
+	maxAge := cfg.MaxAge()
+	observations := h.sources.WorkBuddyObservations()
+	accounts := make([]WorkBuddyAccountView, 0, len(observations))
+	for _, obs := range observations {
+		if strings.TrimSpace(obs.AuthID) == "" {
+			continue
+		}
+		view := WorkBuddyAccountView{
+			AuthID:       obs.AuthID,
+			Label:        redactCredentialID(obs.AuthID),
+			ShortLabel:   workBuddyShortLabel(obs.AuthID),
+			Package:      strings.TrimSpace(obs.PackageName),
+			Remain:       obs.Remain,
+			Total:        obs.Total,
+			RemainingPct: obs.RemainingPercent(),
+			Eligible:     obs.Qualifies(now, maxAge),
+		}
+		if !obs.ExpiresAt.IsZero() {
+			expiresAt := obs.ExpiresAt.UTC()
+			view.ExpiresAt = &expiresAt
+			view.ExpiresIn = ageString(now, expiresAt)
+		}
+		if view.Eligible {
+			view.State = "eligible"
+		} else {
+			view.State = "exhausted"
+		}
+		accounts = append(accounts, view)
+	}
+	sort.SliceStable(accounts, func(i, j int) bool {
+		if accounts[i].Eligible != accounts[j].Eligible {
+			return accounts[i].Eligible
+		}
+		if accounts[i].Eligible && accounts[i].ExpiresAt != nil && accounts[j].ExpiresAt != nil {
+			if !accounts[i].ExpiresAt.Equal(*accounts[j].ExpiresAt) {
+				return accounts[i].ExpiresAt.Before(*accounts[j].ExpiresAt)
+			}
+		}
+		return accounts[i].AuthID < accounts[j].AuthID
+	})
+	eligible := 0
+	var next *WorkBuddyAccountView
+	for i := range accounts {
+		accounts[i].Order = i + 1
+		if accounts[i].Eligible {
+			eligible++
+			if next == nil {
+				accounts[i].Next = true
+				copyRow := accounts[i]
+				next = &copyRow
+			}
+		}
+	}
+	view := WorkBuddyGlobalView{
+		Enabled:   true,
+		Eligible:  eligible,
+		Observed:  len(accounts),
+		Exhausted: len(accounts) - eligible,
+		Accounts:  accounts,
+		NextPick:  next,
+	}
+	if next != nil {
+		view.PackageFull = next.Package
+		view.PackageName = workBuddyPackageShort(next.Package)
+	}
+	return view
+}
+
+func workBuddyPackageShort(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "free plan subscription":
+		return "Free Plan"
+	case "check-in bonus credits":
+		return "Check-in Bonus"
+	default:
+		return strings.TrimSpace(name)
+	}
 }
 
 func chipLabel(rows []CombinedAccountView, match func(CombinedAccountView) bool) string {

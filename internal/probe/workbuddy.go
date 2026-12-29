@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -19,6 +20,52 @@ import (
 type workBuddyGlobalEntry struct {
 	observedAt time.Time
 	expiresAt  []time.Time
+}
+
+// WorkBuddyObservation is one successful WorkBuddy Global meter reading for the console.
+// Exhausted accounts (no remaining qualifying packages) are included here and omitted from
+// the pick snapshot so eligibility stays fail-closed.
+type WorkBuddyObservation struct {
+	AuthID      string
+	ObservedAt  time.Time
+	PackageName string
+	Remain      float64
+	Total       float64
+	ExpiresAt   time.Time
+	Eligible    bool
+}
+
+// Qualifies reports whether this observation is still pick-eligible at now: a remaining
+// qualifying package with a future expiry, observed within maxAge.
+func (o WorkBuddyObservation) Qualifies(now time.Time, maxAge time.Duration) bool {
+	if !o.Eligible || o.Remain <= 0 || math.IsNaN(o.Remain) || o.ExpiresAt.IsZero() || !o.ExpiresAt.After(now) {
+		return false
+	}
+	if o.ObservedAt.IsZero() {
+		return false
+	}
+	if maxAge <= 0 {
+		maxAge = router.DefaultMaxAge
+	}
+	return now.Sub(o.ObservedAt) <= maxAge
+}
+
+// RemainingPercent is remain/total as a 0–100 percentage for the console bar.
+func (o WorkBuddyObservation) RemainingPercent() float64 {
+	if o.Remain <= 0 || math.IsNaN(o.Remain) {
+		return 0
+	}
+	if o.Total > 0 && !math.IsNaN(o.Total) {
+		pct := o.Remain / o.Total * 100
+		if pct > 100 {
+			return 100
+		}
+		if pct < 0 {
+			return 0
+		}
+		return pct
+	}
+	return 100
 }
 
 // workBuddyGlobalVendor reports whether vendor is an explicit WorkBuddy Global vendor ID.
@@ -253,7 +300,21 @@ func (w *Worker) workBuddyCycleActive(gen uint64) bool {
 func (w *Worker) clearWorkBuddyGlobal() {
 	w.mu.Lock()
 	w.workbuddySnapshot = nil
+	w.workbuddyObservations = nil
 	w.mu.Unlock()
+}
+
+// WorkBuddyObservations returns a copy of the console-facing WorkBuddy Global meter list,
+// including exhausted accounts. It never reads or writes shared router quota.
+func (w *Worker) WorkBuddyObservations() []WorkBuddyObservation {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.workbuddyObservations) == 0 {
+		return nil
+	}
+	out := make([]WorkBuddyObservation, len(w.workbuddyObservations))
+	copy(out, w.workbuddyObservations)
+	return out
 }
 
 // refreshWorkBuddyGlobal runs one separate WorkBuddy Global package probe pass. It never runs
@@ -276,7 +337,7 @@ func (w *Worker) refreshWorkBuddyGlobal(ctx context.Context, client *host.Client
 		w.clearWorkBuddyGlobal()
 		return
 	}
-	observed := w.probeWorkBuddyGlobal(ctx, client, gen, items)
+	observed, observations := w.probeWorkBuddyGlobal(ctx, client, gen, items)
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -284,6 +345,7 @@ func (w *Worker) refreshWorkBuddyGlobal(ctx context.Context, client *host.Client
 		return
 	}
 	w.workbuddySnapshot = observed
+	w.workbuddyObservations = observations
 }
 
 type workBuddyProbeOutcome struct {
@@ -293,10 +355,10 @@ type workBuddyProbeOutcome struct {
 	ok         bool
 }
 
-func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, gen uint64, items []credential) map[string]workBuddyGlobalEntry {
+func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, gen uint64, items []credential) (map[string]workBuddyGlobalEntry, []WorkBuddyObservation) {
 	next := make(map[string]workBuddyGlobalEntry, len(items))
 	if len(items) == 0 {
-		return next
+		return next, nil
 	}
 	outcomes := make([]workBuddyProbeOutcome, len(items))
 	slots := make(chan struct{}, maxConcurrentProbes)
@@ -333,17 +395,72 @@ func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, 
 		}()
 	}
 	wg.Wait()
+	observations := make([]WorkBuddyObservation, 0, len(outcomes))
 	for _, outcome := range outcomes {
 		if !outcome.ok {
 			continue
 		}
+		observations = append(observations, workBuddyObservationFromPackages(outcome.id, outcome.observedAt, outcome.packages))
 		expiries := workBuddyTargetExpiries(outcome.packages, outcome.observedAt)
 		if len(expiries) == 0 {
 			continue
 		}
 		next[outcome.id] = workBuddyGlobalEntry{observedAt: outcome.observedAt, expiresAt: expiries}
 	}
-	return next
+	return next, observations
+}
+
+func workBuddyObservationFromPackages(id string, observedAt time.Time, packages []freetier.PackageCredit) WorkBuddyObservation {
+	pkg, eligible := workBuddyDisplayPackage(packages, observedAt)
+	return WorkBuddyObservation{
+		AuthID:      id,
+		ObservedAt:  observedAt,
+		PackageName: pkg.Name,
+		Remain:      pkg.Remain,
+		Total:       pkg.Total,
+		ExpiresAt:   pkg.ExpiresAt,
+		Eligible:    eligible,
+	}
+}
+
+func workBuddyDisplayPackage(packages []freetier.PackageCredit, now time.Time) (freetier.PackageCredit, bool) {
+	var best freetier.PackageCredit
+	found := false
+	for _, pkg := range packages {
+		if !workBuddyTargetPackage(pkg.Name) || pkg.Remain <= 0 || math.IsNaN(pkg.Remain) || !pkg.ExpiresAt.After(now) {
+			continue
+		}
+		if !found || pkg.ExpiresAt.Before(best.ExpiresAt) {
+			best = pkg
+			found = true
+		}
+	}
+	if found {
+		return best, true
+	}
+	var fallback freetier.PackageCredit
+	has := false
+	for _, pkg := range packages {
+		if !workBuddyTargetPackage(pkg.Name) {
+			continue
+		}
+		if !has || workBuddyPackagePref(pkg.Name) < workBuddyPackagePref(fallback.Name) {
+			fallback = pkg
+			has = true
+		}
+	}
+	return fallback, false
+}
+
+func workBuddyPackagePref(name string) int {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "free plan subscription":
+		return 0
+	case "check-in bonus credits":
+		return 1
+	default:
+		return 2
+	}
 }
 
 // PickWorkBuddyGlobalExpiry chooses one auth ID from candidates using only the separate

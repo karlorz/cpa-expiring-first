@@ -777,9 +777,13 @@ func TestWorkBuddyFlagToggleInFlightPreventsProbesAndPublish(t *testing.T) {
 		}
 		worker.mu.Lock()
 		leftover := len(worker.workbuddySnapshot)
+		leftoverObs := len(worker.workbuddyObservations)
 		worker.mu.Unlock()
 		if leftover != 0 {
 			t.Fatalf("workbuddySnapshot has %d entries after opt-out", leftover)
+		}
+		if leftoverObs != 0 {
+			t.Fatalf("workbuddyObservations has %d entries after opt-out", leftoverObs)
 		}
 		if fake.saveCount() != 0 {
 			t.Fatalf("SaveAuth called %d times for WorkBuddy", fake.saveCount())
@@ -887,4 +891,54 @@ func TestWorkBuddyConcurrentPicksAndConfigureRaceFree(t *testing.T) {
 		}
 	}
 	wg.Wait()
+}
+
+func TestWorkBuddyObservationsIncludeExhaustedWithoutQualifyingPicks(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	remain := map[string]int64{
+		"idx-wb-soon.json":  100,
+		"idx-wb-empty.json": 0,
+	}
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}, serve: func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: wbMeterBody(t, []map[string]any{wbPack("Free Plan Subscription", remain[req.AuthIndex], now.Add(48*time.Hour))})}, nil
+	}}
+	for _, id := range []string{"wb-soon.json", "wb-empty.json"} {
+		file, raw := wbCredentialFile(id, "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-" + id})
+		fake.files = append(fake.files, file)
+		fake.auth[file.AuthIndex] = raw
+	}
+	memory := router.NewMemoryQuota()
+	worker := NewWorker(memory)
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\n"))
+	worker.Refresh(context.Background(), fake)
+	if len(memory.Load()) != 0 {
+		t.Fatalf("WorkBuddy leaked into shared quota: %+v", memory.Load())
+	}
+	cands := []pluginapi.SchedulerAuthCandidate{
+		{ID: "wb-soon.json", Provider: "freetier"},
+		{ID: "wb-empty.json", Provider: "freetier"},
+	}
+	if got, ok := worker.PickWorkBuddyGlobalExpiry(cands); !ok || got != "wb-soon.json" {
+		t.Fatalf("pick = %q %v, want wb-soon.json", got, ok)
+	}
+	worker.mu.Lock()
+	_, exhaustedInPick := worker.workbuddySnapshot["wb-empty.json"]
+	worker.mu.Unlock()
+	if exhaustedInPick {
+		t.Fatal("exhausted ID must stay out of the pick snapshot")
+	}
+	obs := worker.WorkBuddyObservations()
+	if len(obs) != 2 {
+		t.Fatalf("observations = %+v, want 2", obs)
+	}
+	byID := map[string]WorkBuddyObservation{}
+	for _, row := range obs {
+		byID[row.AuthID] = row
+	}
+	if !byID["wb-soon.json"].Eligible || byID["wb-soon.json"].Remain != 100 || byID["wb-soon.json"].Total != 1000 {
+		t.Fatalf("eligible observation = %+v", byID["wb-soon.json"])
+	}
+	if byID["wb-empty.json"].Eligible || byID["wb-empty.json"].Remain != 0 {
+		t.Fatalf("exhausted observation = %+v", byID["wb-empty.json"])
+	}
 }

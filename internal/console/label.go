@@ -81,6 +81,45 @@ func credentialStem(authID string) string {
 	return strings.TrimSuffix(base, ".json")
 }
 
+// redactCredentialID masks the middle of a credential filename the way the combined Codex
+// account column shows host IDs: keep a recognizable prefix, then bullets, then the extension.
+func redactCredentialID(authID string) string {
+	base := strings.TrimSpace(filepath.Base(authID))
+	if base == "" || base == "." {
+		return "Account"
+	}
+	ext := filepath.Ext(base)
+	stem := strings.TrimSuffix(base, ext)
+	if len(stem) <= 12 {
+		return base
+	}
+	keep := 20
+	if len(stem) < keep {
+		keep = len(stem) - 4
+		if keep < 8 {
+			keep = 8
+		}
+	}
+	return stem[:keep] + "••••" + ext
+}
+
+func workBuddyShortLabel(authID string) string {
+	stem := credentialStem(authID)
+	if rest, ok := strings.CutPrefix(stem, "workbuddyglobal-"); ok && rest != "" {
+		if len(rest) > 4 {
+			rest = rest[:4]
+		}
+		return "wb-" + rest
+	}
+	if len(stem) > 8 {
+		return stem[:8]
+	}
+	if stem == "" {
+		return "account"
+	}
+	return stem
+}
+
 func withPlanSuffix(title, plan string) string {
 	if title == "" || title == "Account" || strings.EqualFold(title, plan) {
 		return plan

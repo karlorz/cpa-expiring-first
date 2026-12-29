@@ -6,7 +6,7 @@
       "name": "Expiring First (karlorz)",
       "description": "Weekly-soonest quota scheduling with in-process Antigravity, Claude, Codex and xAI probes, optional WorkBuddy Global expiry-first routing, Live Voice routing, and a quota console.",
       "author": "karlorz",
-      "version": "0.3.37",
+      "version": "0.3.38",
       "repository": "https://github.com/karlorz/cpa-expiring-first",
       "homepage": "https://github.com/karlorz/cpa-expiring-first",
       "license": "MIT",

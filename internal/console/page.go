@@ -18,6 +18,7 @@ const StatusHTML = `<!doctype html>
     --text: #0f172a; --text-muted: #475569; --primary: #1d4ed8;
     --success: #15803d; --success-bg: #dcfce7; --warning: #b45309; --warning-bg: #fef3c7;
     --danger: #b91c1c; --danger-bg: #fee2e2; --radius: 8px;
+    --highlight: #eff6ff; --highlight-border: #bfdbfe;
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
   @media (prefers-color-scheme: dark) {
@@ -26,6 +27,7 @@ const StatusHTML = `<!doctype html>
       --text: #f9fafb; --text-muted: #cbd5e1; --primary: #60a5fa;
       --success: #4ade80; --success-bg: #052e16; --warning: #fbbf24; --warning-bg: #451a03;
       --danger: #f87171; --danger-bg: #450a0a;
+      --highlight: #1e3a5f; --highlight-border: #1d4ed8;
     }
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -111,6 +113,20 @@ const StatusHTML = `<!doctype html>
     .table-wrap td.pins { min-width: 0; }
     .row-actions { flex-wrap: wrap; }
   }
+  .metric.highlight { background: var(--highlight); border: 1px solid var(--highlight-border); }
+  .pill.expiry, .pill.next { background: #dbeafe; color: #1d4ed8; }
+  .pill.exhausted { background: var(--surface-subtle); color: var(--text-muted); }
+  .wb-head { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: flex-start; justify-content: space-between; }
+  .wb-head h2 { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin-bottom: 0.35rem; }
+  .wb-footer { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; justify-content: space-between; margin-top: 0.75rem; color: var(--text-muted); font-size: 0.8rem; }
+  .dot { display: inline-block; width: 0.5rem; height: 0.5rem; border-radius: 999px; background: var(--success); margin-right: 0.35rem; vertical-align: middle; }
+  .dot.off { background: var(--text-muted); }
+  #workbuddy-global tr.wb-next { background: var(--highlight); }
+  #workbuddy-global tr.wb-exhausted { color: var(--text-muted); }
+  #workbuddy-global .expires { color: var(--warning); font-weight: 600; }
+  @media (prefers-color-scheme: dark) {
+    .pill.expiry, .pill.next { background: #1e3a5f; color: #93c5fd; }
+  }
 </style>
 </head>
 <body>
@@ -127,7 +143,7 @@ const StatusHTML = `<!doctype html>
 
   <section class="card">
     <h2>Accounts</h2>
-    <p class="muted"><strong>Text fill-first #</strong> is Codex text routing (priority 100 is #1). <strong>Live order</strong> is the configured voice allowlist or independently saved automatic order. When enabled, fresh unused Codex weeks temporarily rank above saved pins. After usage is observed, the next unused week leads; when none remain, the pin leads again. Live order only decides voice. Rows default to text fill-first; opt in to Live order with the sort control. Empty weekly/five-hour cells mean the snapshot has no probe yet — browser refresh does not probe. Weekly and five-hour numbers are text quota; they are not Live minutes remaining.</p>
+    <p class="muted"><strong>Text fill-first #</strong> is Codex text routing (priority 100 is #1). <strong>Live order</strong> is the configured voice allowlist or independently saved automatic order. When enabled, fresh unused Codex weeks temporarily rank above saved pins. After usage is observed, the next unused week leads; when none remain, the pin leads again. Live order only decides voice. Rows default to text fill-first; opt in to Live order with the sort control. Empty weekly/five-hour cells mean the snapshot has no probe yet — browser refresh does not probe. Weekly and five-hour numbers are text quota; they are not Live minutes remaining. WorkBuddy Global is a separate group below; it is not mixed into this Codex table.</p>
     <p class="muted" id="probe-status"></p>
     <div class="grid" id="header-chips"></div>
     <div class="toolbar" id="sort-bar" style="margin-top:0.75rem"></div>
@@ -138,6 +154,22 @@ const StatusHTML = `<!doctype html>
     </div>
     <p class="muted mgmt hidden" id="pin-key-note">Using the management center login for Pin and Probe.</p>
     <div id="combined-accounts" style="margin-top:0.75rem"></div>
+  </section>
+
+  <section class="card hidden" id="workbuddy-global">
+    <div class="wb-head">
+      <div>
+        <h2>WorkBuddy Global <span class="pill expiry">expiry-first</span></h2>
+        <p class="muted">Single-provider picks, ranked by earliest future expiry of remaining <strong>Free Plan Subscription</strong> or <strong>Check-in Bonus Credits</strong>.</p>
+      </div>
+      <div class="pill info">freetier / workbuddyglobal · in-memory snapshot</div>
+    </div>
+    <div class="grid" id="workbuddy-kpis" style="margin-top:0.75rem"></div>
+    <div id="workbuddy-accounts" style="margin-top:0.75rem"></div>
+    <div class="wb-footer">
+      <span>Queue only — this page makes no WorkBuddy priority writes.</span>
+      <span>Host credentials stay on FreeTier 2API.</span>
+    </div>
   </section>
 
   <details class="card details">
@@ -661,6 +693,8 @@ const StatusHTML = `<!doctype html>
       ? [table(['Text fill-first #', 'Live order', 'Account', 'Role', 'Host state', 'Weekly', 'Five-hour', 'Pins'], combinedRows), cards]
       : [el('div', 'empty', 'No Codex accounts on this host. Quota from other providers stays in Details.')]);
 
+    renderWorkBuddy(data);
+
     var readings = data.readings || 0;
     var outcomes = data.probe_outcomes || 0;
     replace(document.getElementById('metrics'), [
@@ -791,6 +825,110 @@ const StatusHTML = `<!doctype html>
 
   function credentialLabel(authId) {
     return accountLabel(authId);
+  }
+
+  function workBuddyRemainingCell(account) {
+    var box = el('div', 'usage');
+    var left = account.remaining_percent;
+    if (left == null) { left = 0; }
+    left = Math.max(0, Math.min(100, left));
+    box.appendChild(el('code', null, formatQuotaPercent(left) + '% left'));
+    var wrap = el('div', 'bar');
+    var fill = el('span');
+    if (account.eligible && left > 0) {
+      fill.style.width = left + '%';
+      if (left <= 25) { fill.className = 'warn'; }
+    } else {
+      fill.style.width = '0%';
+    }
+    wrap.appendChild(fill);
+    box.appendChild(wrap);
+    return box;
+  }
+
+  function workBuddyAccountCell(account) {
+    var cell = el('div', 'file-cell');
+    var name = el('div', 'file-name', account.label || redactAuthDisplay(account.auth_id) || 'Account');
+    if (account.auth_id) { name.title = authBaseName(account.auth_id); }
+    cell.appendChild(name);
+    return cell;
+  }
+
+  function redactAuthDisplay(id) {
+    var file = authBaseName(id);
+    if (!file) { return ''; }
+    var dot = file.lastIndexOf('.');
+    var stem = dot > 0 ? file.slice(0, dot) : file;
+    var ext = dot > 0 ? file.slice(dot) : '';
+    if (stem.length <= 12) { return file; }
+    var keep = stem.length < 20 ? Math.max(8, stem.length - 4) : 20;
+    return stem.slice(0, keep) + '••••' + ext;
+  }
+
+  function renderWorkBuddy(data) {
+    var card = document.getElementById('workbuddy-global');
+    if (!card) { return; }
+    var wb = data.workbuddy_global || {};
+    if (!wb.enabled) {
+      card.classList.add('hidden');
+      return;
+    }
+    card.classList.remove('hidden');
+    var next = wb.next_pick || {};
+    var nextValue = 'none';
+    var nextNote = 'earliest expiry in queue';
+    if (next.short_label || next.label) {
+      nextValue = (next.short_label || next.label) + (next.expires_in ? ' · ' + next.expires_in : '');
+    }
+    var setting = el('div', 'metric');
+    setting.appendChild(el('div', 'label', 'Setting'));
+    var settingValue = el('div', 'value');
+    var dot = el('span', 'dot');
+    settingValue.appendChild(dot);
+    settingValue.appendChild(document.createTextNode('On'));
+    setting.appendChild(settingValue);
+    setting.appendChild(el('div', 'muted', 'expiry-first queue'));
+    var nextMetric = metric('Next pick', nextValue, nextNote);
+    nextMetric.className = 'metric highlight';
+    var eligibleNote = (wb.exhausted || 0) + ' exhausted';
+    replace(document.getElementById('workbuddy-kpis'), [
+      nextMetric,
+      metric('Eligible', (wb.eligible || 0) + ' of ' + (wb.observed || 0), eligibleNote),
+      metric('Package name', wb.package_name || '—', wb.package_full || ''),
+      setting
+    ]);
+    var rows = (wb.accounts || []).map(function (account) {
+      var order = el('div');
+      order.appendChild(document.createTextNode(account.order ? '#' + account.order : '—'));
+      if (account.next_pick) {
+        order.appendChild(document.createTextNode(' '));
+        order.appendChild(el('span', 'pill next', 'next'));
+      }
+      var state = el('span', account.eligible ? 'pill ok' : 'pill exhausted', account.state || (account.eligible ? 'eligible' : 'exhausted'));
+      var expires = el('div', account.eligible ? 'expires' : 'muted', account.expires_in || '—');
+      return [
+        order,
+        workBuddyAccountCell(account),
+        account.package || '—',
+        workBuddyRemainingCell(account),
+        expires,
+        state
+      ];
+    });
+    var wrap = rows.length
+      ? table(['Expiry #', 'Account', 'Package', 'Remaining', 'Expires', 'State'], rows)
+      : el('div', 'empty', 'Waiting for a WorkBuddy Global snapshot.');
+    if (rows.length) {
+      var tableNode = wrap.querySelector('tbody');
+      if (tableNode) {
+        Array.prototype.forEach.call(tableNode.rows, function (tr, index) {
+          var account = (wb.accounts || [])[index];
+          if (!account) { return; }
+          tr.className = account.next_pick ? 'wb-next' : (account.eligible ? '' : 'wb-exhausted');
+        });
+      }
+    }
+    replace(document.getElementById('workbuddy-accounts'), [wrap]);
   }
 
   // fetchData loads the cached snapshot. It never sends the management key, so it is safe on the
