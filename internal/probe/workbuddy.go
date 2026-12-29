@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/url"
 	"strconv"
@@ -16,10 +17,10 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
-// workBuddyGlobalEntry holds qualifying package expiries from one observation.
+// workBuddyGlobalEntry holds remaining qualifying packages from one observation.
 type workBuddyGlobalEntry struct {
 	observedAt time.Time
-	expiresAt  []time.Time
+	packages   []freetier.PackageCredit
 }
 
 // WorkBuddyObservation is one successful WorkBuddy Global meter reading for the console.
@@ -33,6 +34,8 @@ type WorkBuddyObservation struct {
 	Total       float64
 	ExpiresAt   time.Time
 	Eligible    bool
+	Priority    int
+	Packages    []freetier.PackageCredit
 }
 
 // Qualifies reports whether this observation is still pick-eligible at now: a remaining
@@ -232,12 +235,13 @@ func workBuddyGlobalMaterial(file host.AuthFile, raw json.RawMessage) (authMater
 
 // listWorkBuddyGlobalCredentials discovers only positively identified WorkBuddy Global
 // credentials with an access token. It is called only when the feature flag is enabled.
-func listWorkBuddyGlobalCredentials(ctx context.Context, client *host.Client) ([]credential, error) {
+func listWorkBuddyGlobalCredentials(ctx context.Context, client *host.Client) ([]credential, map[string]host.AuthFile, error) {
 	files, errList := client.ListAuthFiles(ctx)
 	if errList != nil {
-		return nil, errList
+		return nil, nil, errList
 	}
 	credentials := make([]credential, 0)
+	fileByID := make(map[string]host.AuthFile)
 	for _, file := range files {
 		if !workBuddyCandidateFile(file) {
 			continue
@@ -255,11 +259,13 @@ func listWorkBuddyGlobalCredentials(ctx context.Context, client *host.Client) ([
 			authIndex: strings.TrimSpace(file.AuthIndex),
 			provider:  "workbuddyglobal",
 			material:  material,
+			priority:  file.Priority,
 		}
 		item.material.BaseURL = firstNonEmpty(file.BaseURL, item.material.BaseURL)
 		credentials = append(credentials, item)
+		fileByID[item.id] = file
 	}
-	return credentials, nil
+	return credentials, fileByID, nil
 }
 
 func workBuddyTargetPackage(name string) bool {
@@ -273,10 +279,8 @@ func workBuddyTargetPackage(name string) bool {
 
 func workBuddyTargetExpiries(packages []freetier.PackageCredit, now time.Time) []time.Time {
 	var expiries []time.Time
-	for _, pkg := range packages {
-		if workBuddyTargetPackage(pkg.Name) && pkg.Remain > 0 && pkg.ExpiresAt.After(now) {
-			expiries = append(expiries, pkg.ExpiresAt)
-		}
+	for _, pkg := range workBuddyQualifyingPackages(packages, now) {
+		expiries = append(expiries, pkg.ExpiresAt)
 	}
 	return expiries
 }
@@ -318,8 +322,8 @@ func (w *Worker) WorkBuddyObservations() []WorkBuddyObservation {
 }
 
 // refreshWorkBuddyGlobal runs one separate WorkBuddy Global package probe pass. It never runs
-// when the feature is disabled and never touches shared router quota, priority writes, or
-// normal account snapshots.
+// when the feature is disabled and never touches shared router quota, pins, live order, or
+// other providers' credential files.
 func (w *Worker) refreshWorkBuddyGlobal(ctx context.Context, client *host.Client) {
 	w.mu.Lock()
 	if !w.ranking.WorkBuddyGlobalExpiryFirst() {
@@ -332,7 +336,7 @@ func (w *Worker) refreshWorkBuddyGlobal(ctx context.Context, client *host.Client
 	if !w.workBuddyCycleActive(gen) {
 		return
 	}
-	items, errList := listWorkBuddyGlobalCredentials(ctx, client)
+	items, fileByID, errList := listWorkBuddyGlobalCredentials(ctx, client)
 	if errList != nil {
 		w.clearWorkBuddyGlobal()
 		return
@@ -340,18 +344,57 @@ func (w *Worker) refreshWorkBuddyGlobal(ctx context.Context, client *host.Client
 	observed, observations := w.probeWorkBuddyGlobal(ctx, client, gen, items)
 
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	if !w.ranking.WorkBuddyGlobalExpiryFirst() || w.workbuddyGen != gen {
+		w.mu.Unlock()
 		return
 	}
 	w.workbuddySnapshot = observed
 	w.workbuddyObservations = observations
+	cfg := w.ranking
+	write := w.writePriorities
+	w.mu.Unlock()
+
+	if write {
+		w.applyWorkBuddyPriorityWrites(ctx, client, fileByID, observations, cfg)
+	}
+}
+
+func (w *Worker) applyWorkBuddyPriorityWrites(ctx context.Context, client *host.Client, fileByID map[string]host.AuthFile, observations []WorkBuddyObservation, cfg router.Config) {
+	if len(observations) == 0 || len(fileByID) == 0 {
+		return
+	}
+	now := time.Now().UTC()
+	ranked := RankWorkBuddyObservations(observations, now, cfg.MaxAge(), cfg.PreferUsed())
+	failedWrites := 0
+	for _, row := range ranked {
+		file, okFile := fileByID[row.Observation.AuthID]
+		if !okFile {
+			continue
+		}
+		to := row.FillFirst
+		if file.Priority == to {
+			continue
+		}
+		if err := client.PatchPriority(ctx, file, to); err != nil {
+			failedWrites++
+		}
+	}
+	if failedWrites == 0 {
+		return
+	}
+	w.mu.Lock()
+	starter := w.starter
+	w.mu.Unlock()
+	if starter != nil {
+		starter.report(fmt.Sprintf("expiring-first: %d WorkBuddy Global priority writes failed; host priority readback may differ from the rank", failedWrites))
+	}
 }
 
 type workBuddyProbeOutcome struct {
 	id         string
 	observedAt time.Time
 	packages   []freetier.PackageCredit
+	priority   int
 	ok         bool
 }
 
@@ -391,7 +434,7 @@ func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, 
 			if errFetch != nil {
 				return
 			}
-			outcomes[index] = workBuddyProbeOutcome{id: item.id, observedAt: observedAt, packages: packages, ok: true}
+			outcomes[index] = workBuddyProbeOutcome{id: item.id, observedAt: observedAt, packages: packages, priority: item.priority, ok: true}
 		}()
 	}
 	wg.Wait()
@@ -400,17 +443,17 @@ func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, 
 		if !outcome.ok {
 			continue
 		}
-		observations = append(observations, workBuddyObservationFromPackages(outcome.id, outcome.observedAt, outcome.packages))
-		expiries := workBuddyTargetExpiries(outcome.packages, outcome.observedAt)
-		if len(expiries) == 0 {
+		observations = append(observations, workBuddyObservationFromPackages(outcome.id, outcome.observedAt, outcome.packages, outcome.priority))
+		remaining := workBuddyQualifyingPackages(outcome.packages, outcome.observedAt)
+		if len(remaining) == 0 {
 			continue
 		}
-		next[outcome.id] = workBuddyGlobalEntry{observedAt: outcome.observedAt, expiresAt: expiries}
+		next[outcome.id] = workBuddyGlobalEntry{observedAt: outcome.observedAt, packages: remaining}
 	}
 	return next, observations
 }
 
-func workBuddyObservationFromPackages(id string, observedAt time.Time, packages []freetier.PackageCredit) WorkBuddyObservation {
+func workBuddyObservationFromPackages(id string, observedAt time.Time, packages []freetier.PackageCredit, priority int) WorkBuddyObservation {
 	pkg, eligible := workBuddyDisplayPackage(packages, observedAt)
 	return WorkBuddyObservation{
 		AuthID:      id,
@@ -420,22 +463,13 @@ func workBuddyObservationFromPackages(id string, observedAt time.Time, packages 
 		Total:       pkg.Total,
 		ExpiresAt:   pkg.ExpiresAt,
 		Eligible:    eligible,
+		Priority:    priority,
+		Packages:    workBuddyTargetNamedPackages(packages),
 	}
 }
 
 func workBuddyDisplayPackage(packages []freetier.PackageCredit, now time.Time) (freetier.PackageCredit, bool) {
-	var best freetier.PackageCredit
-	found := false
-	for _, pkg := range packages {
-		if !workBuddyTargetPackage(pkg.Name) || pkg.Remain <= 0 || math.IsNaN(pkg.Remain) || !pkg.ExpiresAt.After(now) {
-			continue
-		}
-		if !found || pkg.ExpiresAt.Before(best.ExpiresAt) {
-			best = pkg
-			found = true
-		}
-	}
-	if found {
+	if best, found := workBuddyRankPackage(packages, now); found {
 		return best, true
 	}
 	var fallback freetier.PackageCredit
@@ -464,7 +498,7 @@ func workBuddyPackagePref(name string) int {
 }
 
 // PickWorkBuddyGlobalExpiry chooses one auth ID from candidates using only the separate
-// in-memory WorkBuddy Global expiry snapshot. Signature matches a scheduler hook of shape
+// in-memory WorkBuddy Global fill-first snapshot. Signature matches a scheduler hook of shape
 // func([]pluginapi.SchedulerAuthCandidate) (string, bool): callers that invoke it outside
 // main.go's pick handler must gate routing keys themselves (PickWorkBuddyGlobal does).
 // It returns ok=false when workbuddy_global_expiry_first is off or no candidate qualifies.
@@ -498,9 +532,9 @@ func (w *Worker) selectWorkBuddyGlobalExpiry(candidates []pluginapi.SchedulerAut
 		maxAge = router.DefaultMaxAge
 	}
 
+	preferUsed := w.ranking.PreferUsed()
 	bestID := ""
-	var bestPriority int
-	var bestExpiry time.Time
+	var bestKey workBuddyRankKey
 	found := false
 	for _, candidate := range candidates {
 		if !workBuddyCandidateEligible(candidate, now) {
@@ -513,18 +547,15 @@ func (w *Worker) selectWorkBuddyGlobalExpiry(candidates []pluginapi.SchedulerAut
 		if entry.observedAt.IsZero() || now.Sub(entry.observedAt) > maxAge {
 			continue
 		}
-		expiry := earliestWorkBuddyExpiry(entry.expiresAt, now)
-		if expiry.IsZero() {
+		pkg, okPkg := workBuddyRankPackage(entry.packages, now)
+		if !okPkg {
 			continue
 		}
-		if !found ||
-			expiry.Before(bestExpiry) ||
-			(expiry.Equal(bestExpiry) && (candidate.Priority > bestPriority ||
-				(candidate.Priority == bestPriority && candidate.ID < bestID))) {
+		key := workBuddyRankKeyFromPackage(candidate.ID, candidate.Priority, pkg, true)
+		if !found || workBuddyRankLess(key, bestKey, preferUsed) {
 			found = true
 			bestID = candidate.ID
-			bestPriority = candidate.Priority
-			bestExpiry = expiry
+			bestKey = key
 		}
 	}
 	return bestID, found

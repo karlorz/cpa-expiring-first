@@ -504,9 +504,9 @@ func pick(raw []byte) ([]byte, error) {
 		}
 		return okEnvelope(pluginapi.SchedulerPickResponse{})
 	}
-	// Opt-in WorkBuddy Global package-expiry ranking runs ahead of scheduler.Pick on its own
-	// in-memory snapshot so it never touches shared quota pins. Unhandled WorkBuddy requests
-	// still fall through to scheduler.Pick (unhandled for freetier / WorkBuddy) and the host.
+	// WorkBuddy Global fill-first ranking runs ahead of scheduler.Pick on its own in-memory
+	// snapshot so it never touches shared quota pins. Unhandled WorkBuddy requests still fall
+	// through to scheduler.Pick (unhandled for freetier / WorkBuddy) and the host.
 	if authID, okPick := probeWorker.PickWorkBuddyGlobal(req); okPick {
 		return okEnvelope(pluginapi.SchedulerPickResponse{AuthID: authID, Handled: true})
 	}
@@ -789,9 +789,9 @@ func configFields() []pluginapi.ConfigField {
 		{Name: "probe_interval", Type: pluginapi.ConfigFieldTypeString, Description: "How often the in-process quota probes refresh every credential reading. Default 5m."},
 		{Name: "preview_models", Type: pluginapi.ConfigFieldTypeArray, Description: "Pinned preview routes as {provider, model} objects. Default empty: observed scheduler picks only."},
 		{Name: "probe_antigravity_claude_gpt", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Probe Antigravity Claude/GPT/OpenAI quota. Default false: Gemini only."},
-		{Name: "write_priorities", Type: pluginapi.ConfigFieldTypeBoolean, Description: "After each probe, write weekly-soonest order into credential priority integers (larger = higher) so CPA fill-first follows that queue. Default true."},
-		{Name: "prefer_used", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Existing FreeTier preference; does not affect WorkBuddy Global expiry-first picks. Default true."},
-		{Name: "workbuddy_global_expiry_first", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Direct scheduler picks for single-provider freetier / WorkBuddy Global queues by earliest future expiry of remaining Free Plan Subscription or Check-in Bonus Credits. Default true: FreeTier 2API no longer keeps the queue by default. Never writes WorkBuddy priorities or shared quota."},
+		{Name: "write_priorities", Type: pluginapi.ConfigFieldTypeBoolean, Description: "After each probe, write fill-first order into credential priority integers (larger = higher) so CPA fill-first follows that queue. Codex uses weekly-soonest integers; WorkBuddy Global uses applied fill-first 100, 99, 98 when workbuddy_global_expiry_first is on. Default true."},
+		{Name: "prefer_used", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Rank accounts that already have usage ahead of unused ones. Applies to WorkBuddy Global fill-first when workbuddy_global_expiry_first is on, and to the existing FreeTier preference. Default true."},
+		{Name: "workbuddy_global_expiry_first", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Direct scheduler picks for single-provider freetier / WorkBuddy Global queues by applied fill-first / usage: eligible first, used before unused when prefer_used, Free Plan Subscription before Check-in Bonus Credits, then earliest remaining expiry. write_priorities patches 100, 99, 98 onto WorkBuddy Global credentials only. Default true: FreeTier 2API no longer keeps the queue by default."},
 		{Name: "prefer_unused_codex", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Rank unused Codex weekly windows (0% used) first so a real request starts the OpenAI timer. Default true."},
 		{Name: "codex_window_start_ping", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Send one tiny jittered Codex responses request when an unused weekly window is still at 0% used after the wait. Default true."},
 		{Name: "codex_window_start_after", Type: pluginapi.ConfigFieldTypeString, Description: "How long an unused Codex weekly window may sit at 0% used before the safety request. Default 30m."},

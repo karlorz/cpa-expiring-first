@@ -1,0 +1,216 @@
+package probe
+
+import (
+	"math"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/karlorz/cpa-expiring-first/internal/probe/freetier"
+	"github.com/karlorz/cpa-expiring-first/internal/router"
+)
+
+// WorkBuddyRankedAccount is one WorkBuddy Global observation after fill-first ranking.
+// FillFirst is 100 for eligible #1, then 99, 98, …; exhausted rows are 0.
+type WorkBuddyRankedAccount struct {
+	Observation       WorkBuddyObservation
+	Eligible          bool
+	Used              bool
+	FillFirst         int
+	FillFirstOrder    int
+	FillFirstAssigned bool
+}
+
+type workBuddyRankKey struct {
+	id       string
+	priority int
+	eligible bool
+	used     bool
+	pref     int
+	expiry   time.Time
+}
+
+func workBuddyQualifyingPackages(packages []freetier.PackageCredit, now time.Time) []freetier.PackageCredit {
+	var out []freetier.PackageCredit
+	for _, pkg := range packages {
+		if workBuddyTargetPackage(pkg.Name) && pkg.Remain > 0 && !math.IsNaN(pkg.Remain) && pkg.ExpiresAt.After(now) {
+			out = append(out, pkg)
+		}
+	}
+	return out
+}
+
+func workBuddyTargetNamedPackages(packages []freetier.PackageCredit) []freetier.PackageCredit {
+	var out []freetier.PackageCredit
+	for _, pkg := range packages {
+		if workBuddyTargetPackage(pkg.Name) {
+			out = append(out, pkg)
+		}
+	}
+	return out
+}
+
+func workBuddyRankPackageLess(a, b freetier.PackageCredit) bool {
+	ap, bp := workBuddyPackagePref(a.Name), workBuddyPackagePref(b.Name)
+	if ap != bp {
+		return ap < bp
+	}
+	if !a.ExpiresAt.Equal(b.ExpiresAt) {
+		return a.ExpiresAt.Before(b.ExpiresAt)
+	}
+	return false
+}
+
+func workBuddyRankPackage(packages []freetier.PackageCredit, now time.Time) (freetier.PackageCredit, bool) {
+	var best freetier.PackageCredit
+	found := false
+	for _, pkg := range workBuddyQualifyingPackages(packages, now) {
+		if !found || workBuddyRankPackageLess(pkg, best) {
+			best = pkg
+			found = true
+		}
+	}
+	return best, found
+}
+
+func workBuddyPackageUsed(pkg freetier.PackageCredit) bool {
+	return pkg.Remain > 0 && !math.IsNaN(pkg.Remain) && pkg.Total > 0 && !math.IsNaN(pkg.Total) && pkg.Remain < pkg.Total
+}
+
+func workBuddyObservationFresh(o WorkBuddyObservation, now time.Time, maxAge time.Duration) bool {
+	if o.ObservedAt.IsZero() {
+		return false
+	}
+	if maxAge <= 0 {
+		maxAge = router.DefaultMaxAge
+	}
+	return now.Sub(o.ObservedAt) <= maxAge
+}
+
+func workBuddyRankPackageFromObservation(o WorkBuddyObservation, now time.Time, maxAge time.Duration) (freetier.PackageCredit, bool) {
+	if !workBuddyObservationFresh(o, now, maxAge) {
+		return freetier.PackageCredit{}, false
+	}
+	if len(o.Packages) > 0 {
+		return workBuddyRankPackage(o.Packages, now)
+	}
+	pkg := freetier.PackageCredit{Name: o.PackageName, Remain: o.Remain, Total: o.Total, ExpiresAt: o.ExpiresAt}
+	if o.Qualifies(now, maxAge) {
+		return pkg, true
+	}
+	return pkg, false
+}
+
+func workBuddyRankKeyFromPackage(id string, priority int, pkg freetier.PackageCredit, eligible bool) workBuddyRankKey {
+	return workBuddyRankKey{
+		id:       id,
+		priority: priority,
+		eligible: eligible,
+		used:     eligible && workBuddyPackageUsed(pkg),
+		pref:     workBuddyPackagePref(pkg.Name),
+		expiry:   pkg.ExpiresAt,
+	}
+}
+
+func workBuddyRankLess(a, b workBuddyRankKey, preferUsed bool) bool {
+	if a.eligible != b.eligible {
+		return a.eligible
+	}
+	if a.eligible {
+		if preferUsed && a.used != b.used {
+			return a.used
+		}
+		if a.pref != b.pref {
+			return a.pref < b.pref
+		}
+		if !a.expiry.Equal(b.expiry) {
+			if a.expiry.IsZero() {
+				return false
+			}
+			if b.expiry.IsZero() {
+				return true
+			}
+			return a.expiry.Before(b.expiry)
+		}
+	}
+	if a.priority != b.priority {
+		return a.priority > b.priority
+	}
+	return a.id < b.id
+}
+
+func workBuddyFillFirstInteger(eligibleOrder int, eligible bool) int {
+	if !eligible || eligibleOrder <= 0 {
+		return 0
+	}
+	to := router.FillFirstPriorityBase - (eligibleOrder - 1)
+	if to < 1 {
+		return 1
+	}
+	return to
+}
+
+// RankWorkBuddyObservations orders WorkBuddy Global rows for display, next-pick, and
+// fill-first integers: eligible before exhausted; used before unused when preferUsed;
+// Free Plan Subscription before Check-in Bonus Credits; earliest remaining expiry;
+// host priority descending; stable auth ID.
+func RankWorkBuddyObservations(obs []WorkBuddyObservation, now time.Time, maxAge time.Duration, preferUsed bool) []WorkBuddyRankedAccount {
+	now = now.UTC()
+	type scored struct {
+		obs   WorkBuddyObservation
+		key   workBuddyRankKey
+		index int
+	}
+	rows := make([]scored, 0, len(obs))
+	for i, observation := range obs {
+		if strings.TrimSpace(observation.AuthID) == "" {
+			continue
+		}
+		pkg, eligible := workBuddyRankPackageFromObservation(observation, now, maxAge)
+		if !eligible {
+			pkg = freetier.PackageCredit{Name: observation.PackageName, Remain: observation.Remain, Total: observation.Total, ExpiresAt: observation.ExpiresAt}
+			if len(observation.Packages) > 0 {
+				if fallback, _ := workBuddyDisplayPackage(observation.Packages, now); fallback.Name != "" {
+					pkg = fallback
+				}
+			}
+		} else {
+			observation.PackageName = pkg.Name
+			observation.Remain = pkg.Remain
+			observation.Total = pkg.Total
+			observation.ExpiresAt = pkg.ExpiresAt
+			observation.Eligible = true
+		}
+		rows = append(rows, scored{
+			obs:   observation,
+			key:   workBuddyRankKeyFromPackage(observation.AuthID, observation.Priority, pkg, eligible),
+			index: i,
+		})
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		if workBuddyRankLess(rows[i].key, rows[j].key, preferUsed) {
+			return true
+		}
+		if workBuddyRankLess(rows[j].key, rows[i].key, preferUsed) {
+			return false
+		}
+		return rows[i].index < rows[j].index
+	})
+	out := make([]WorkBuddyRankedAccount, len(rows))
+	eligibleOrder := 0
+	for i, row := range rows {
+		assigned := WorkBuddyRankedAccount{
+			Observation:       row.obs,
+			Eligible:          row.key.eligible,
+			Used:              row.key.used,
+			FillFirstAssigned: true,
+		}
+		if row.key.eligible {
+			eligibleOrder++
+			assigned.FillFirstOrder = eligibleOrder
+			assigned.FillFirst = workBuddyFillFirstInteger(eligibleOrder, true)
+		}
+		out[i] = assigned
+	}
+	return out
+}
