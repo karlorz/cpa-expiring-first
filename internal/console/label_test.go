@@ -23,3 +23,15 @@ func TestCredentialLabelUsesOperatorNames(t *testing.T) {
 		t.Errorf("redacted free filename = %q, want Free", got)
 	}
 }
+
+func TestRedactCredentialIDKeepsPrefix(t *testing.T) {
+	if got := redactCredentialID("workbuddyglobal-206c1234.json"); got != "workbuddyglobal-206c••••.json" {
+		t.Errorf("redactCredentialID = %q", got)
+	}
+	if got := workBuddyShortLabel("workbuddyglobal-206c1234.json"); got != "wb-206c" {
+		t.Errorf("workBuddyShortLabel = %q", got)
+	}
+	if got := redactCredentialID("short.json"); got != "short.json" {
+		t.Errorf("short id = %q", got)
+	}
+}

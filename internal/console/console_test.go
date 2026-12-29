@@ -28,10 +28,12 @@ type fakeSources struct {
 	// quota is the readings the ranking uses.
 	quota router.Quota
 	// accounts is the latest probe outcome per credential.
-	accounts   []probe.Account
-	liveConfig live.Config
-	liveStats  live.Stats
-	candidates map[string][]pluginapi.SchedulerAuthCandidate
+	accounts     []probe.Account
+	liveConfig   live.Config
+	liveStats    live.Stats
+	candidates   map[string][]pluginapi.SchedulerAuthCandidate
+	extraConfig  string
+	workbuddyObs []probe.WorkBuddyObservation
 }
 
 func newFakeSources() *fakeSources {
@@ -99,6 +101,7 @@ func (f *fakeSources) Config() router.Config {
 			raw += fmt.Sprintf("  - {kind: %s, id: %s}\n", pin.Kind, pin.ID)
 		}
 	}
+	raw += f.extraConfig
 	cfg, err := router.ParseConfig([]byte(raw))
 	if err != nil {
 		panic(err)
@@ -127,6 +130,10 @@ func (f *fakeSources) Version() string { return "test" }
 func (f *fakeSources) ProbeInterval() time.Duration { return 5 * time.Minute }
 
 func (f *fakeSources) LastProbeAt() time.Time { return now }
+
+func (f *fakeSources) WorkBuddyObservations() []probe.WorkBuddyObservation {
+	return f.workbuddyObs
+}
 
 func newTestHandler() (*Handler, *fakeSources) {
 	sources := newFakeSources()
@@ -1196,5 +1203,119 @@ func TestCombinedAccountsTextAndAutomaticLiveUseIndependentOrders(t *testing.T) 
 				t.Fatalf("row mismatch %+v", r)
 			}
 		}
+	}
+}
+
+func TestStatusViewWorkBuddyGlobalMixedEligibleAndExhausted(t *testing.T) {
+	handler, sources := newTestHandler()
+	sources.workbuddyObs = []probe.WorkBuddyObservation{
+		{
+			AuthID: "workbuddyglobal-later.json", ObservedAt: now, PackageName: "Check-in Bonus Credits",
+			Remain: 10, Total: 100, ExpiresAt: now.Add(72 * time.Hour), Eligible: true,
+		},
+		{
+			AuthID: "workbuddyglobal-8ff2abcd.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 0, Total: 500, ExpiresAt: now.Add(48 * time.Hour), Eligible: false,
+		},
+		{
+			AuthID: "workbuddyglobal-206c1234.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 395, Total: 500, ExpiresAt: now.Add(48 * time.Hour), Eligible: true,
+		},
+	}
+	view := handler.statusView(context.Background())
+	wb := view.WorkBuddyGlobal
+	if !wb.Enabled {
+		t.Fatal("WorkBuddy Global card disabled while workbuddy_global_expiry_first defaults on")
+	}
+	if wb.Eligible != 2 || wb.Observed != 3 || wb.Exhausted != 1 {
+		t.Fatalf("counts eligible=%d observed=%d exhausted=%d", wb.Eligible, wb.Observed, wb.Exhausted)
+	}
+	if wb.NextPick == nil || wb.NextPick.AuthID != "workbuddyglobal-206c1234.json" || !wb.NextPick.Next {
+		t.Fatalf("next pick = %+v, want earliest remaining expiry", wb.NextPick)
+	}
+	if wb.PackageName != "Free Plan" || wb.PackageFull != "Free Plan Subscription" {
+		t.Fatalf("package tiles = %q / %q", wb.PackageName, wb.PackageFull)
+	}
+	if len(wb.Accounts) != 3 {
+		t.Fatalf("accounts = %+v", wb.Accounts)
+	}
+	if wb.Accounts[0].AuthID != "workbuddyglobal-206c1234.json" || wb.Accounts[0].State != "eligible" || !wb.Accounts[0].Next {
+		t.Fatalf("row 1 = %+v", wb.Accounts[0])
+	}
+	if wb.Accounts[0].Label != "workbuddyglobal-206c••••.json" || wb.Accounts[0].ShortLabel != "wb-206c" {
+		t.Fatalf("redaction = label %q short %q", wb.Accounts[0].Label, wb.Accounts[0].ShortLabel)
+	}
+	if wb.Accounts[0].RemainingPct != 79 {
+		t.Fatalf("remaining percent = %v, want 79", wb.Accounts[0].RemainingPct)
+	}
+	if wb.Accounts[1].AuthID != "workbuddyglobal-later.json" || wb.Accounts[1].State != "eligible" || wb.Accounts[1].Next {
+		t.Fatalf("row 2 = %+v", wb.Accounts[1])
+	}
+	if wb.Accounts[2].AuthID != "workbuddyglobal-8ff2abcd.json" || wb.Accounts[2].State != "exhausted" || wb.Accounts[2].Eligible {
+		t.Fatalf("exhausted row = %+v", wb.Accounts[2])
+	}
+	for _, row := range view.CombinedAccounts {
+		if strings.Contains(strings.ToLower(row.AuthID), "workbuddy") || row.Provider == "freetier" || row.Provider == "workbuddyglobal" {
+			t.Fatalf("WorkBuddy leaked into combined_accounts: %+v", row)
+		}
+	}
+	if !strings.Contains(StatusHTML, "WorkBuddy Global") || !strings.Contains(StatusHTML, `id="workbuddy-global"`) {
+		t.Fatal("page is missing the WorkBuddy Global card")
+	}
+	if !strings.Contains(StatusHTML, "Queue only") || !strings.Contains(StatusHTML, "Host credentials stay on FreeTier 2API") {
+		t.Fatal("page is missing the WorkBuddy Global footer")
+	}
+	if !strings.Contains(StatusHTML, "if (!wb.enabled)") {
+		t.Fatal("page does not hide the WorkBuddy Global card when the setting is off")
+	}
+	if !strings.Contains(StatusHTML, "is a separate group below") {
+		t.Fatal("Accounts card does not say WorkBuddy stays out of the Codex table")
+	}
+
+	resp, errHandle := handler.Handle(context.Background(), pluginapi.ManagementRequest{
+		Method: http.MethodGet,
+		Path:   "/v0/resource/plugins/expiring-first/data",
+	})
+	if errHandle != nil {
+		t.Fatal(errHandle)
+	}
+	if !strings.Contains(string(resp.Body), `"workbuddy_global"`) || !strings.Contains(string(resp.Body), `"workbuddyglobal-206c1234.json"`) {
+		t.Fatalf("/data missing workbuddy_global payload: %s", resp.Body)
+	}
+}
+
+func TestStatusViewHidesWorkBuddyGlobalWhenDisabled(t *testing.T) {
+	handler, sources := newTestHandler()
+	sources.extraConfig = "workbuddy_global_expiry_first: false\n"
+	sources.workbuddyObs = []probe.WorkBuddyObservation{{
+		AuthID: "workbuddyglobal-206c1234.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+		Remain: 10, Total: 100, ExpiresAt: now.Add(time.Hour), Eligible: true,
+	}}
+	view := handler.statusView(context.Background())
+	if view.WorkBuddyGlobal.Enabled || len(view.WorkBuddyGlobal.Accounts) != 0 || view.WorkBuddyGlobal.NextPick != nil {
+		t.Fatalf("disabled WorkBuddy view = %+v", view.WorkBuddyGlobal)
+	}
+}
+
+func TestCombinedAccountsUnchangedWithWorkBuddyObservations(t *testing.T) {
+	handler, sources := newTestHandler()
+	before := handler.statusView(context.Background())
+	sources.workbuddyObs = []probe.WorkBuddyObservation{{
+		AuthID: "workbuddyglobal-206c1234.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+		Remain: 10, Total: 100, ExpiresAt: now.Add(time.Hour), Eligible: true,
+	}}
+	after := handler.statusView(context.Background())
+	if len(before.CombinedAccounts) != len(after.CombinedAccounts) {
+		t.Fatalf("combined_accounts length changed: %d -> %d", len(before.CombinedAccounts), len(after.CombinedAccounts))
+	}
+	for i := range before.CombinedAccounts {
+		if before.CombinedAccounts[i].AuthID != after.CombinedAccounts[i].AuthID ||
+			before.CombinedAccounts[i].FillFirst != after.CombinedAccounts[i].FillFirst ||
+			before.CombinedAccounts[i].Order != after.CombinedAccounts[i].Order {
+			t.Fatalf("combined_accounts[%d] changed: %+v -> %+v", i, before.CombinedAccounts[i], after.CombinedAccounts[i])
+		}
+	}
+	if !after.WorkBuddyGlobal.Enabled || len(after.WorkBuddyGlobal.Accounts) != 1 {
+		t.Fatalf("expected WorkBuddy JSON alongside unchanged Codex rows: %+v", after.WorkBuddyGlobal)
 	}
 }

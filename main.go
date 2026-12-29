@@ -1044,3 +1044,7 @@ func (consoleSources) Version() string { return version }
 func (consoleSources) ProbeInterval() time.Duration { return scheduler.Configuration().ProbeInterval() }
 
 func (consoleSources) LastProbeAt() time.Time { return probeWorker.Snapshot().At }
+
+func (consoleSources) WorkBuddyObservations() []probe.WorkBuddyObservation {
+	return probeWorker.WorkBuddyObservations()
+}

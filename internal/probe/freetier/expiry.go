@@ -16,10 +16,12 @@ import (
 const maxPersonalPackagePageSize = 100
 
 // PackageCredit is one personal credit package observed on WorkBuddy Global. ExpiresAt is zero
-// when the package expiry is missing or unparseable.
+// when the package expiry is missing or unparseable. Total is the package size when the meter
+// reported one; zero means the remaining percent cannot be computed.
 type PackageCredit struct {
 	Name      string
 	Remain    float64
+	Total     float64
 	ExpiresAt time.Time
 }
 
@@ -155,7 +157,7 @@ func parseGlobalPackagesBody(raw []byte) ([]PackageCredit, error) {
 		if account.CycleCapacitySize > 0 && account.CycleCapacityUsed > account.CycleCapacitySize {
 			return nil, fmt.Errorf("invalid meter capacity")
 		}
-		remain, _, _ := packageRemainUsed(account)
+		remain, _, size := packageRemainUsed(account)
 		var expiresAt time.Time
 		if expSec := personalPackageExpiryUnix(account.CycleEndTime); expSec > 0 {
 			expiresAt = time.Unix(expSec, 0).UTC()
@@ -163,6 +165,7 @@ func parseGlobalPackagesBody(raw []byte) ([]PackageCredit, error) {
 		out = append(out, PackageCredit{
 			Name:      strings.TrimSpace(account.PackageName),
 			Remain:    float64(remain),
+			Total:     float64(size),
 			ExpiresAt: expiresAt,
 		})
 	}

@@ -102,6 +102,9 @@ type Worker struct {
 	// workbuddySnapshot holds only currently eligible WorkBuddy Global expiries and is guarded
 	// by mu. It is replaced atomically per cycle and never written into shared router quota.
 	workbuddySnapshot map[string]workBuddyGlobalEntry
+	// workbuddyObservations is the console-facing list of successful WorkBuddy Global meter
+	// readings, including exhausted accounts omitted from workbuddySnapshot. Picks never read it.
+	workbuddyObservations []WorkBuddyObservation
 	// workbuddyGen invalidates in-flight WorkBuddy probes across reconfigures and opt-outs.
 	workbuddyGen uint64
 	// cancel stops the background loop; nil while it is not running.
@@ -156,6 +159,7 @@ func (w *Worker) Configure(cfg router.Config) {
 	w.workbuddyGen++
 	if !cfg.WorkBuddyGlobalExpiryFirst() {
 		w.workbuddySnapshot = nil
+		w.workbuddyObservations = nil
 	}
 	w.mu.Unlock()
 }

@@ -1,3 +1,9 @@
+## v0.3.38
+
+- Plugin status page adds a separate **WorkBuddy Global** card below Codex Accounts, matching the Muse layout: expiry-first badge, in-memory snapshot chip, next-pick / eligible / package / setting tiles, and a table of eligible plus exhausted accounts ranked by earliest future expiry of remaining Free Plan Subscription or Check-in Bonus Credits.
+- The card reads a console-facing WorkBuddy observation list from the same in-memory snapshot family as picks. Exhausted (zero-remaining) accounts appear on the page; pick eligibility stays fail-closed and still omits those IDs. Codex `combined_accounts` is unchanged. Setting `workbuddy_global_expiry_first: false` hides the card without extra probing.
+- `/data` includes `workbuddy_global` JSON matching the page. Credential IDs on the card are redacted like other status-page filenames. The page still makes no WorkBuddy priority writes.
+
 ## v0.3.37
 
 - Default `workbuddy_global_expiry_first` is now `true` (registered Plugins field: Default true). Empty YAML and `enabled: true` with the key omitted enable single-provider freetier / workbuddyglobal expiry-first picks. Set `workbuddy_global_expiry_first: false` to leave that queue with FreeTier 2API. Routing contract otherwise unchanged: no WorkBuddy priority writes; Codex, Live Voice, `fill_first_pins`, `prefer_used`, and `write_priorities` stay as they were.
