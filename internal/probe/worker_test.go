@@ -360,14 +360,30 @@ func TestRefreshSkipsFreetierWorkBuddy(t *testing.T) {
 	if _, okAccount := memory.Load()["workbuddyglobal-a.json"]; okAccount {
 		t.Fatal("WorkBuddy quota must not be published")
 	}
-	if httpCalls.Load() != 0 {
-		t.Fatalf("default-off feature made %d HTTP requests, want 0", httpCalls.Load())
+	if httpCalls.Load() == 0 {
+		t.Fatal("default-on WorkBuddy Global must probe the personal meter")
 	}
 	if id, okPick := worker.PickWorkBuddyGlobal(pluginapi.SchedulerPickRequest{
 		Provider: "freetier", Providers: []string{"freetier"},
 		Candidates: []pluginapi.SchedulerAuthCandidate{{ID: "workbuddyglobal-a.json", Provider: "freetier"}},
 	}); okPick || id != "" {
-		t.Fatalf("default-off pick = %q %v, want unhandled", id, okPick)
+		t.Fatalf("non-qualifying package pick = %q %v, want unhandled", id, okPick)
+	}
+	offCfg, errOff := router.ParseConfig([]byte("workbuddy_global_expiry_first: false\n"))
+	if errOff != nil {
+		t.Fatal(errOff)
+	}
+	httpCalls.Store(0)
+	worker.Configure(offCfg)
+	worker.Refresh(context.Background(), fake)
+	if httpCalls.Load() != 0 {
+		t.Fatalf("explicit false made %d HTTP requests, want 0", httpCalls.Load())
+	}
+	if id, okPick := worker.PickWorkBuddyGlobal(pluginapi.SchedulerPickRequest{
+		Provider: "freetier", Providers: []string{"freetier"},
+		Candidates: []pluginapi.SchedulerAuthCandidate{{ID: "workbuddyglobal-a.json", Provider: "freetier"}},
+	}); okPick || id != "" {
+		t.Fatalf("explicit-false pick = %q %v, want unhandled", id, okPick)
 	}
 }
 

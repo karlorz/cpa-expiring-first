@@ -79,8 +79,8 @@ type Config struct {
 	// preferUsed ranks FreeTier accounts that already have usage ahead of unused (0% used)
 	// accounts. Default true.
 	preferUsed bool
-	// workbuddyGlobalExpiryFirst opts in to direct WorkBuddy Global package-expiry picks on
-	// single-provider freetier / WorkBuddy Global requests. Default false.
+	// workbuddyGlobalExpiryFirst enables direct WorkBuddy Global package-expiry picks on
+	// single-provider freetier / WorkBuddy Global requests. Default true.
 	workbuddyGlobalExpiryFirst bool
 	// preferUnusedCodex ranks unused Codex weekly windows (0% used) ahead of started ones so
 	// a real request starts the OpenAI timer. Default true.
@@ -97,17 +97,18 @@ type Config struct {
 // DefaultConfig routes every provider stickily, with no quota file.
 func DefaultConfig() Config {
 	return Config{
-		switchAfter:            DefaultSwitchAfter,
-		maxAge:                 DefaultMaxAge,
-		clearCooldowns:         true,
-		probeInterval:          DefaultProbeInterval,
-		failClosed:             true,
-		writePriorities:        true,
-		preferUsed:             true,
-		preferUnusedCodex:      true,
-		codexWindowStartPing:   true,
-		codexWindowStartAfter:  DefaultCodexWindowStartAfter,
-		codexWindowStartJitter: DefaultCodexWindowStartJitter,
+		switchAfter:                DefaultSwitchAfter,
+		maxAge:                     DefaultMaxAge,
+		clearCooldowns:             true,
+		probeInterval:              DefaultProbeInterval,
+		failClosed:                 true,
+		writePriorities:            true,
+		preferUsed:                 true,
+		workbuddyGlobalExpiryFirst: true,
+		preferUnusedCodex:          true,
+		codexWindowStartPing:       true,
+		codexWindowStartAfter:      DefaultCodexWindowStartAfter,
+		codexWindowStartJitter:     DefaultCodexWindowStartJitter,
 	}
 }
 
@@ -188,7 +189,7 @@ func (c Config) PreferUsed() bool {
 }
 
 // WorkBuddyGlobalExpiryFirst reports whether direct WorkBuddy Global package-expiry picks and
-// probes are enabled. Default false.
+// probes are enabled. Default true.
 func (c Config) WorkBuddyGlobalExpiryFirst() bool {
 	return c.workbuddyGlobalExpiryFirst
 }
@@ -250,7 +251,7 @@ func (c Config) WithFillFirstPins(pins []FillFirstPin) Config {
 }
 
 // ExcludeFromScheduler keeps FreeTier / WorkBuddy outside the shared scheduler and priority
-// writes. The separate opt-in WorkBuddy Global selector is handled by the probe worker.
+// writes. The separate WorkBuddy Global selector is handled by the probe worker.
 func ExcludeFromScheduler(provider string) bool {
 	p := normalizeProvider(provider)
 	switch p {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CI-only synthetic C-ABI fixture for opt-in WorkBuddy Global Expiring First.
+"""CI-only synthetic C-ABI fixture for WorkBuddy Global Expiring First.
 
 Every host callback is faked in-process with Python stdlib ctypes. All credentials,
 tokens, and billing responses are synthetic; no network, Docker, external service,
