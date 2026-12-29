@@ -459,6 +459,38 @@ func TestWorkBuddyConsolePackagesDisplaySourceSelection(t *testing.T) {
 	}
 }
 
+func TestWorkBuddyQualifiesFalseForStaleAndError(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	expiry := now.Add(48 * time.Hour)
+	live := WorkBuddyObservation{
+		AuthID: "live.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+		Remain: 40, Total: 100, ExpiresAt: expiry, Eligible: true,
+	}
+	stale := live
+	stale.AuthID = "stale.json"
+	stale.Stale = true
+	stale.StaleReason = "billing status 429"
+	stale.FetchError = "billing status 429"
+	stale.Eligible = false
+	errRow := WorkBuddyObservation{AuthID: "error.json", FetchError: "billing status 401", Remain: 40, Total: 100, ExpiresAt: expiry, Eligible: true, ObservedAt: now}
+	if !live.Qualifies(now, router.DefaultMaxAge) {
+		t.Fatal("live row must qualify")
+	}
+	if stale.Qualifies(now, router.DefaultMaxAge) {
+		t.Fatal("stale row must not qualify with last Remain>0")
+	}
+	if errRow.Qualifies(now, router.DefaultMaxAge) {
+		t.Fatal("error row must not qualify with last Remain>0")
+	}
+	ranked := RankWorkBuddyObservations([]WorkBuddyObservation{stale, live, errRow}, now, router.DefaultMaxAge, true)
+	if len(ranked) != 3 || ranked[0].Observation.AuthID != "live.json" || !ranked[0].Eligible || ranked[0].FillFirst != 100 {
+		t.Fatalf("rank = %+v, want live first fill-first 100", ranked)
+	}
+	if ranked[1].Eligible || ranked[2].Eligible {
+		t.Fatalf("stale/error ranked eligible: %+v", ranked)
+	}
+}
+
 func wbCap(name string, remain, total, capRemain, capTotal float64, exp time.Time) freetier.PackageCredit {
 	return freetier.PackageCredit{
 		Name:            name,

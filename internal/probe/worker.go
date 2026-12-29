@@ -100,12 +100,16 @@ type Worker struct {
 	beforeCodexPriorityWrite  func([]host.AuthFile) bool
 	ranking                   router.Config
 	starter                   *windowStarter
-	// workbuddySnapshot holds only currently eligible WorkBuddy Global packages and is guarded
-	// by mu. It is replaced atomically per cycle and never written into shared router quota.
+	// workbuddySnapshot holds only this-cycle successful qualifying WorkBuddy Global packages
+	// and is guarded by mu. It is replaced atomically per cycle and never written into shared
+	// router quota. Stale overlays and error stubs never enter it.
 	workbuddySnapshot map[string]workBuddyGlobalEntry
-	// workbuddyObservations is the console-facing list of successful WorkBuddy Global meter
-	// readings, including exhausted accounts omitted from workbuddySnapshot. Picks never read it.
+	// workbuddyObservations is the console catalog: one row per currently listed WorkBuddy
+	// Global host auth, including stale overlays and error stubs. Picks never read it.
 	workbuddyObservations []WorkBuddyObservation
+	// workbuddyLastSuccess is the last clean (Stale=false, no fetch error) meter reading per
+	// listed auth. Transient failures overlay a copy for display and leave this cache unchanged.
+	workbuddyLastSuccess map[string]WorkBuddyObservation
 	// workbuddyGen invalidates in-flight WorkBuddy probes across reconfigures and opt-outs.
 	workbuddyGen uint64
 	// cancel stops the background loop; nil while it is not running.
@@ -161,6 +165,7 @@ func (w *Worker) Configure(cfg router.Config) {
 	if !cfg.WorkBuddyGlobalExpiryFirst() {
 		w.workbuddySnapshot = nil
 		w.workbuddyObservations = nil
+		w.workbuddyLastSuccess = nil
 	}
 	w.mu.Unlock()
 }
@@ -256,9 +261,9 @@ func (w *Worker) Refresh(ctx context.Context, callbacks host.Callbacks) Snapshot
 	client := host.NewClient(callbacks)
 	credentials, errList := listCredentials(ctx, client)
 	if errList != nil {
-		// Preserve other providers' readings, but discard WorkBuddy eligibility when its
-		// current credential identities cannot be verified.
-		w.clearWorkBuddyGlobal()
+		// Preserve other providers' readings and the last WorkBuddy catalog. Picks stay
+		// fail-closed through max_age on the last successful pick snapshot.
+		w.markWorkBuddyCatalogListError(errList)
 		return w.Snapshot()
 	}
 	accounts := retainEvidence(w.Snapshot().Accounts, w.probeAll(ctx, client, credentials))

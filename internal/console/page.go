@@ -124,6 +124,8 @@ const StatusHTML = `<!doctype html>
   .dot.off { background: var(--text-muted); }
   #workbuddy-global tr.wb-next, #workbuddy-global .account-card.wb-next { background: var(--highlight); }
   #workbuddy-global tr.wb-exhausted, #workbuddy-global .account-card.wb-exhausted { color: var(--text-muted); }
+  #workbuddy-global tr.wb-stale, #workbuddy-global .account-card.wb-stale { background: var(--warning-bg); }
+  #workbuddy-global tr.wb-error, #workbuddy-global .account-card.wb-error { background: var(--danger-bg); }
   #workbuddy-global .expires { color: var(--warning); font-weight: 600; }
   #workbuddy-global th, #workbuddy-global td { padding: 0.28rem 0.4rem; }
   #workbuddy-accounts .table-wrap table { min-width: 0; }
@@ -928,8 +930,45 @@ const StatusHTML = `<!doctype html>
     return box;
   }
 
+  function workBuddyRowClass(account) {
+    if (account.next_pick) { return 'wb-next'; }
+    var state = workBuddyStateName(account);
+    if (state === 'stale') { return 'wb-stale'; }
+    if (state === 'error') { return 'wb-error'; }
+    if (!account.eligible) { return 'wb-exhausted'; }
+    return '';
+  }
+
+  function workBuddyStateName(account) {
+    if (account.state) { return String(account.state); }
+    if (account.stale) { return 'stale'; }
+    if (account.fetch_error) { return 'error'; }
+    return account.eligible ? 'eligible' : 'exhausted';
+  }
+
+  function workBuddyReason(account) {
+    return account.stale_reason || account.fetch_error || '';
+  }
+
+  function workBuddyStatePill(account) {
+    var state = workBuddyStateName(account);
+    if (state === 'stale') { return el('span', 'pill warn', 'stale'); }
+    if (state === 'error') { return el('span', 'pill bad', 'error'); }
+    return el('span', account.eligible ? 'pill ok' : 'pill exhausted', state);
+  }
+
+  function workBuddyStateCell(account) {
+    var box = el('div');
+    var pill = workBuddyStatePill(account);
+    var reason = workBuddyReason(account);
+    if (reason) { pill.title = reason; }
+    box.appendChild(pill);
+    if (reason) { box.appendChild(el('div', 'muted', reason)); }
+    return box;
+  }
+
   function workBuddyAccountCard(account) {
-    var card = el('div', 'account-card' + (account.next_pick ? ' wb-next' : (account.eligible ? '' : ' wb-exhausted')));
+    var card = el('div', 'account-card' + (workBuddyRowClass(account) ? ' ' + workBuddyRowClass(account) : ''));
     var meta = el('div', 'account-card-meta');
     var order = el('div', 'ff-cell');
     if (account.fill_first_assigned) {
@@ -938,7 +977,7 @@ const StatusHTML = `<!doctype html>
     }
     if (account.next_pick) { order.appendChild(el('span', 'pill next', 'next')); }
     meta.appendChild(order);
-    meta.appendChild(el('span', account.eligible ? 'pill ok' : 'pill exhausted', account.state || (account.eligible ? 'eligible' : 'exhausted')));
+    meta.appendChild(workBuddyStateCell(account));
     card.appendChild(meta);
     card.appendChild(workBuddyAccountCell(account));
     card.appendChild(el('div', 'muted', account.package || '—'));
@@ -991,7 +1030,11 @@ const StatusHTML = `<!doctype html>
     setting.appendChild(el('div', 'muted', wb.write_priorities ? 'fill-first integers' : 'display fill-first; writes off'));
     var nextMetric = metric('Next pick', nextValue, nextNote);
     nextMetric.className = 'metric highlight';
-    var eligibleNote = (wb.exhausted || 0) + ' exhausted';
+    var eligibleNoteParts = [];
+    if (wb.exhausted) { eligibleNoteParts.push(wb.exhausted + ' exhausted'); }
+    if (wb.stale) { eligibleNoteParts.push(wb.stale + ' stale'); }
+    if (wb.errors) { eligibleNoteParts.push(wb.errors + (wb.errors === 1 ? ' error' : ' errors')); }
+    var eligibleNote = eligibleNoteParts.length ? eligibleNoteParts.join(' · ') : 'listed auths';
     replace(document.getElementById('workbuddy-kpis'), [
       nextMetric,
       metric('Eligible', (wb.eligible || 0) + ' of ' + (wb.observed || 0), eligibleNote),
@@ -1007,7 +1050,6 @@ const StatusHTML = `<!doctype html>
       if (account.next_pick) {
         order.appendChild(el('span', 'pill next', 'next'));
       }
-      var state = el('span', account.eligible ? 'pill ok' : 'pill exhausted', account.state || (account.eligible ? 'eligible' : 'exhausted'));
       var expires = el('div', account.eligible ? 'expires' : 'muted', account.expires_in || '—');
       return [
         order,
@@ -1015,7 +1057,7 @@ const StatusHTML = `<!doctype html>
         account.package || '—',
         workBuddyRemainingCell(account),
         expires,
-        state
+        workBuddyStateCell(account)
       ];
     });
     var wrap = rows.length
@@ -1027,7 +1069,7 @@ const StatusHTML = `<!doctype html>
         Array.prototype.forEach.call(tableNode.rows, function (tr, index) {
           var account = (wb.accounts || [])[index];
           if (!account) { return; }
-          tr.className = account.next_pick ? 'wb-next' : (account.eligible ? '' : 'wb-exhausted');
+          tr.className = workBuddyRowClass(account);
         });
       }
     }
