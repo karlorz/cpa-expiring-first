@@ -87,28 +87,35 @@ func finiteRemainTotal(remain, total float64) (float64, float64) {
 	return remain, total
 }
 
-// workBuddySumNamedPackage SUMs ranking Remain/Total (packageRemainUsed) of every
-// same-name row in this observation. Present when at least one contributing row
-// exists, including verified 0. Missing/null Capacity does not apply. Do not
-// invent a name that is not in the observation, and do not pick largest Capacity.
+// workBuddySumNamedPackage SUMs display remain/total of every same-name row in this
+// observation. Present only when every same-name row is display-present, including
+// verified 0. If the name exists but any row is incomplete, or none are
+// display-present, Remaining is unknown. Ranking Remain/Total are not summed.
 func workBuddySumNamedPackage(packages []freetier.PackageCredit, name string) (freetier.PackageCredit, bool) {
 	want := strings.ToLower(strings.TrimSpace(name))
 	var remain, total float64
 	var expiresAt time.Time
 	found := false
+	incomplete := false
+	presentCount := 0
 	for _, pkg := range packages {
 		if strings.ToLower(strings.TrimSpace(pkg.Name)) != want {
 			continue
 		}
 		found = true
-		rowRemain, rowTotal := finiteRemainTotal(pkg.Remain, pkg.Total)
+		if !pkg.DisplayPresent {
+			incomplete = true
+			continue
+		}
+		presentCount++
+		rowRemain, rowTotal := finiteRemainTotal(pkg.DisplayRemain, pkg.DisplayTotal)
 		remain += rowRemain
 		total += rowTotal
 		if !pkg.ExpiresAt.IsZero() && (expiresAt.IsZero() || pkg.ExpiresAt.Before(expiresAt)) {
 			expiresAt = pkg.ExpiresAt
 		}
 	}
-	if !found {
+	if !found || incomplete || presentCount == 0 {
 		return freetier.PackageCredit{}, false
 	}
 	return freetier.PackageCredit{
@@ -119,16 +126,19 @@ func workBuddySumNamedPackage(packages []freetier.PackageCredit, name string) (f
 		CapacityRemain:  remain,
 		CapacityTotal:   total,
 		CapacityPresent: true,
+		DisplayRemain:   remain,
+		DisplayTotal:    total,
+		DisplayPresent:  true,
 	}, true
 }
 
 // WorkBuddyConsolePackages returns the three remaining-bar packages in display
 // order from this observation only. Remain/Total on the returned rows are the
-// SUM of ranking Remain/Total (packageRemainUsed: Cycle when CycleCapacitySize>0,
-// else Capacity) across every same-name PackageCredit. Ranking Remain/Total on
-// the observation stay per-row and are unchanged. A missing name is
-// CapacityPresent=false with zero remain/total; do not invent rows. Duplicate
-// names SUM; they are not reduced to the largest CapacityTotal.
+// SUM of display remain/total (Cycle pair when both cycle fields are explicit
+// JSON numbers, else Capacity pair) across every same-name PackageCredit.
+// Ranking Remain/Total on the observation stay per-row packageRemainUsed and
+// are unchanged. A missing name, an incomplete same-name row, or no
+// display-present rows is CapacityPresent=false with zero remain/total.
 func WorkBuddyConsolePackages(o WorkBuddyObservation) []freetier.PackageCredit {
 	packages := cloneWorkBuddyPackages(o.Packages)
 	out := make([]freetier.PackageCredit, 0, len(WorkBuddyRemainingBarNames))

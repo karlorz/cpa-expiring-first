@@ -1542,8 +1542,8 @@ func TestStatusViewWorkBuddyOmittedCapacityRemainIsNotSupplied(t *testing.T) {
 			empty = row
 		}
 	}
-	if !omitted.Packages[0].Present || omitted.Packages[0].Remain != 10 || omitted.Packages[0].Total != 25 {
-		t.Fatalf("omitted Capacity remain bar = %+v, want ranking SUM 10/25 present", omitted.Packages[0])
+	if omitted.Packages[0].Present || omitted.Packages[0].Remain != 0 || omitted.Packages[0].Total != 0 {
+		t.Fatalf("incomplete display remain bar = %+v, want Not supplied", omitted.Packages[0])
 	}
 	if omitted.Packages[1].Present || omitted.Packages[1].Name != "Check-in Bonus Credits" {
 		t.Fatalf("absent Check-in = %+v, want Not supplied", omitted.Packages[1])
@@ -1564,6 +1564,48 @@ func TestStatusViewWorkBuddyOmittedCapacityRemainIsNotSupplied(t *testing.T) {
 	fn := workBuddyRemainingCellJS()
 	if !strings.Contains(fn, "Not supplied") {
 		t.Fatal("omitted remain UI missing Not supplied")
+	}
+}
+
+func TestStatusViewWorkBuddyMixedIncompleteSameNameIsNotSupplied(t *testing.T) {
+	handler, sources := newTestHandler()
+	soon := now.Add(time.Hour)
+	later := now.Add(48 * time.Hour)
+	sources.workbuddyObs = []probe.WorkBuddyObservation{
+		{
+			AuthID: "mixed.json", ObservedAt: now, PackageName: "Check-in Bonus Credits",
+			Remain: 40, Total: 400, ExpiresAt: later, Eligible: true,
+			Packages: []freetier.PackageCredit{
+				wbCap("Check-in Bonus Credits", 40, 400, 40, 400, later),
+				{Name: "Check-in Bonus Credits", Remain: 0, Total: 25, ExpiresAt: soon},
+			},
+		},
+		{
+			AuthID: "bonus-size-only.json", ObservedAt: now, PackageName: "Bonus Pack",
+			Remain: 0, Total: 100, ExpiresAt: later, Eligible: false,
+			Packages: []freetier.PackageCredit{
+				{Name: "Bonus Pack", Remain: 0, Total: 100, CapacityTotal: 100},
+			},
+		},
+	}
+	wb := handler.statusView(context.Background()).WorkBuddyGlobal
+	if wb.NextPick == nil || wb.NextPick.AuthID != "mixed.json" || wb.Accounts[0].FillFirst != 100 {
+		t.Fatalf("next pick = %+v, want complete Check-in fill-first 100", wb.NextPick)
+	}
+	if wb.Accounts[0].Packages[1].Present || wb.Accounts[0].Packages[1].Remain != 0 || wb.Accounts[0].Packages[1].Total != 0 {
+		t.Fatalf("mixed Check-in Remaining = %+v, want Not supplied", wb.Accounts[0].Packages[1])
+	}
+	if wb.Accounts[0].Remain != 40 || wb.Accounts[0].Total != 400 {
+		t.Fatalf("mixed ranking = %+v, want complete cycle 40/400", wb.Accounts[0])
+	}
+	var bonus WorkBuddyAccountView
+	for _, row := range wb.Accounts {
+		if row.AuthID == "bonus-size-only.json" {
+			bonus = row
+		}
+	}
+	if bonus.Packages[2].Present || bonus.Packages[2].Remain != 0 || bonus.Packages[2].Total != 0 {
+		t.Fatalf("Repro A Remaining = %+v, want Not supplied not 0/100", bonus.Packages[2])
 	}
 }
 
@@ -1630,6 +1672,9 @@ func wbCap(name string, remain, total, capRemain, capTotal float64, exp time.Tim
 		CapacityRemain:  capRemain,
 		CapacityTotal:   capTotal,
 		CapacityPresent: capTotal > 0,
+		DisplayRemain:   remain,
+		DisplayTotal:    total,
+		DisplayPresent:  true,
 	}
 }
 

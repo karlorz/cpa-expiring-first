@@ -375,14 +375,39 @@ func TestWorkBuddyConsolePackagesOmittedNameIsNotSupplied(t *testing.T) {
 		},
 	}
 	bars := WorkBuddyConsolePackages(obs)
-	if !bars[0].CapacityPresent || bars[0].Remain != 10 || bars[0].Total != 25 {
-		t.Fatalf("FPS with omitted Capacity = %+v, want ranking SUM 10/25 present", bars[0])
+	if bars[0].CapacityPresent || bars[0].Remain != 0 || bars[0].Total != 0 {
+		t.Fatalf("FPS with incomplete display = %+v, want Not supplied", bars[0])
+	}
+	if obs.Remain != 10 || obs.Total != 25 {
+		t.Fatalf("ranking remain = %v/%v, want 10/25 still on the observation", obs.Remain, obs.Total)
 	}
 	if bars[1].CapacityPresent || bars[1].Name != "Check-in Bonus Credits" || bars[1].Remain != 0 || bars[1].Total != 0 {
 		t.Fatalf("absent Check-in = %+v, want Not supplied", bars[1])
 	}
 	if bars[2].CapacityPresent || bars[2].Name != "Bonus Pack" {
 		t.Fatalf("absent Bonus Pack = %+v, want Not supplied", bars[2])
+	}
+}
+
+func TestWorkBuddyConsolePackagesMixedIncompleteSameNameIsNotSupplied(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	soon := now.Add(time.Hour)
+	later := now.Add(48 * time.Hour)
+	obs := WorkBuddyObservation{
+		AuthID: "mixed.json", ObservedAt: now, PackageName: "Check-in Bonus Credits",
+		Remain: 40, Total: 400, ExpiresAt: later, Eligible: true,
+		Packages: []freetier.PackageCredit{
+			wbCap("Check-in Bonus Credits", 40, 400, 40, 400, later),
+			{Name: "Check-in Bonus Credits", Remain: 0, Total: 25, ExpiresAt: soon},
+		},
+	}
+	bars := WorkBuddyConsolePackages(obs)
+	if bars[1].CapacityPresent || bars[1].Remain != 0 || bars[1].Total != 0 {
+		t.Fatalf("mixed Check-in Remaining = %+v, want Not supplied not a partial SUM", bars[1])
+	}
+	pkg, ok := workBuddyRankPackage(obs.Packages, now)
+	if !ok || pkg.Remain != 40 || pkg.Total != 400 {
+		t.Fatalf("rank package = %+v %v, want complete cycle 40/400 still eligible", pkg, ok)
 	}
 }
 
@@ -395,5 +420,8 @@ func wbCap(name string, remain, total, capRemain, capTotal float64, exp time.Tim
 		CapacityRemain:  capRemain,
 		CapacityTotal:   capTotal,
 		CapacityPresent: capTotal > 0,
+		DisplayRemain:   remain,
+		DisplayTotal:    total,
+		DisplayPresent:  true,
 	}
 }
