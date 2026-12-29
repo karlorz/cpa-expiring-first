@@ -820,13 +820,13 @@ func workBuddyPackageViews(obs probe.WorkBuddyObservation) []WorkBuddyPackageVie
 	for _, pkg := range packages {
 		view := WorkBuddyPackageView{
 			Name:        pkg.Name,
-			Remain:      pkg.Remain,
-			Total:       pkg.Total,
-			Present:     pkg.Present,
+			Remain:      pkg.CapacityRemain,
+			Total:       pkg.CapacityTotal,
+			Present:     pkg.CapacityPresent,
 			DisplayOnly: workBuddyPackageDisplayOnly(pkg.Name),
 		}
-		if pkg.Present {
-			view.RemainingPct = probe.WorkBuddyRemainingPercent(pkg.Remain, pkg.Total)
+		if pkg.CapacityPresent {
+			view.RemainingPct = probe.WorkBuddyRemainingPercent(pkg.CapacityRemain, pkg.CapacityTotal)
 		}
 		if !pkg.ExpiresAt.IsZero() {
 			expiresAt := pkg.ExpiresAt.UTC()

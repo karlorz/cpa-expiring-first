@@ -32,7 +32,7 @@ type workBuddyRankKey struct {
 
 func workBuddyQualifyingPackages(packages []freetier.PackageCredit, now time.Time) []freetier.PackageCredit {
 	var out []freetier.PackageCredit
-	for _, pkg := range workBuddyDominantPackages(packages) {
+	for _, pkg := range packages {
 		if workBuddyTargetPackage(pkg.Name) && pkg.Remain > 0 && !math.IsNaN(pkg.Remain) && pkg.ExpiresAt.After(now) {
 			out = append(out, pkg)
 		}
@@ -42,7 +42,7 @@ func workBuddyQualifyingPackages(packages []freetier.PackageCredit, now time.Tim
 
 func workBuddyConsoleNamedPackages(packages []freetier.PackageCredit) []freetier.PackageCredit {
 	var out []freetier.PackageCredit
-	for _, pkg := range workBuddyDominantPackages(packages) {
+	for _, pkg := range packages {
 		if workBuddyConsolePackage(pkg.Name) {
 			out = append(out, pkg)
 		}
@@ -50,48 +50,15 @@ func workBuddyConsoleNamedPackages(packages []freetier.PackageCredit) []freetier
 	return out
 }
 
-func workBuddyPackagePresent(pkg freetier.PackageCredit) bool {
-	return pkg.Present || (pkg.Total > 0 && !math.IsNaN(pkg.Total))
+func workBuddyCapacityPresent(pkg freetier.PackageCredit) bool {
+	return pkg.CapacityPresent || (pkg.CapacityTotal > 0 && !math.IsNaN(pkg.CapacityTotal))
 }
 
-func workBuddyNamedPackageBetter(candidate, current freetier.PackageCredit) bool {
-	if candidate.Total != current.Total {
-		return candidate.Total > current.Total
+func workBuddyCapacityBetter(candidate, current freetier.PackageCredit) bool {
+	if candidate.CapacityTotal != current.CapacityTotal {
+		return candidate.CapacityTotal > current.CapacityTotal
 	}
-	return candidate.Remain > current.Remain
-}
-
-func workBuddyPackageNameKey(name string) string {
-	return strings.ToLower(strings.TrimSpace(name))
-}
-
-// workBuddyDominantPackages drops same-name rows with a strictly smaller Total
-// (CapacitySize). CycleCapacity 0/25 is ignored when a Capacity 55/425 row
-// exists. Same-size rows with different expiries are kept so later packs stay
-// eligible after the first expiry.
-func workBuddyDominantPackages(packages []freetier.PackageCredit) []freetier.PackageCredit {
-	maxTotal := make(map[string]float64)
-	for _, pkg := range packages {
-		key := workBuddyPackageNameKey(pkg.Name)
-		if key == "" || math.IsNaN(pkg.Total) {
-			continue
-		}
-		if pkg.Total > maxTotal[key] {
-			maxTotal[key] = pkg.Total
-		}
-	}
-	out := make([]freetier.PackageCredit, 0, len(packages))
-	for _, pkg := range packages {
-		key := workBuddyPackageNameKey(pkg.Name)
-		if key == "" {
-			continue
-		}
-		if maxTotal[key] > 0 && pkg.Total < maxTotal[key] {
-			continue
-		}
-		out = append(out, pkg)
-	}
-	return out
+	return candidate.CapacityRemain > current.CapacityRemain
 }
 
 // WorkBuddyRemainingBarNames is the console Remaining column order. The last
@@ -104,13 +71,23 @@ var WorkBuddyRemainingBarNames = []string{
 
 func workBuddyPackageByName(packages []freetier.PackageCredit, name string) (freetier.PackageCredit, bool) {
 	want := strings.ToLower(strings.TrimSpace(name))
+	for _, pkg := range packages {
+		if strings.ToLower(strings.TrimSpace(pkg.Name)) == want {
+			return pkg, true
+		}
+	}
+	return freetier.PackageCredit{}, false
+}
+
+func workBuddyCapacityPackageByName(packages []freetier.PackageCredit, name string) (freetier.PackageCredit, bool) {
+	want := strings.ToLower(strings.TrimSpace(name))
 	var best freetier.PackageCredit
 	found := false
 	for _, pkg := range packages {
-		if strings.ToLower(strings.TrimSpace(pkg.Name)) != want {
+		if strings.ToLower(strings.TrimSpace(pkg.Name)) != want || !workBuddyCapacityPresent(pkg) {
 			continue
 		}
-		if !found || workBuddyNamedPackageBetter(pkg, best) {
+		if !found || workBuddyCapacityBetter(pkg, best) {
 			best = pkg
 			found = true
 		}
@@ -119,37 +96,35 @@ func workBuddyPackageByName(packages []freetier.PackageCredit, name string) (fre
 }
 
 // WorkBuddyConsolePackages returns the three remaining-bar packages in display
-// order. A missing name is present=false with zero remain/total; totals are
-// never invented from CycleCapacity. Duplicate names keep the largest Total,
-// then the largest remain.
+// order. Remain/Total on the returned rows are Capacity remain/size. Ranking
+// Remain/Total on the observation are unchanged. A missing Capacity meter is
+// CapacityPresent=false with zero remain/total; totals are never invented from
+// CycleCapacity. Duplicate names keep the largest CapacityTotal, then remain.
 func WorkBuddyConsolePackages(o WorkBuddyObservation) []freetier.PackageCredit {
 	packages := append([]freetier.PackageCredit(nil), o.Packages...)
-	if name := strings.TrimSpace(o.PackageName); name != "" {
-		if _, found := workBuddyPackageByName(packages, name); !found {
-			fallback := freetier.PackageCredit{
-				Name: o.PackageName, Remain: o.Remain, Total: o.Total, ExpiresAt: o.ExpiresAt,
-			}
-			if workBuddyPackagePresent(fallback) || (fallback.Remain > 0 && !math.IsNaN(fallback.Remain)) {
-				fallback.Present = true
-			}
-			packages = append([]freetier.PackageCredit{fallback}, packages...)
-		}
-	}
 	out := make([]freetier.PackageCredit, 0, len(WorkBuddyRemainingBarNames))
 	for _, name := range WorkBuddyRemainingBarNames {
-		if pkg, found := workBuddyPackageByName(packages, name); found && workBuddyPackagePresent(pkg) {
-			pkg.Name = name
-			pkg.Present = true
-			if math.IsNaN(pkg.Remain) {
-				pkg.Remain = 0
+		if pkg, found := workBuddyCapacityPackageByName(packages, name); found {
+			remain := pkg.CapacityRemain
+			total := pkg.CapacityTotal
+			if math.IsNaN(remain) {
+				remain = 0
 			}
-			if math.IsNaN(pkg.Total) {
-				pkg.Total = 0
+			if math.IsNaN(total) {
+				total = 0
 			}
-			out = append(out, pkg)
+			out = append(out, freetier.PackageCredit{
+				Name:            name,
+				Remain:          remain,
+				Total:           total,
+				ExpiresAt:       pkg.ExpiresAt,
+				CapacityRemain:  remain,
+				CapacityTotal:   total,
+				CapacityPresent: true,
+			})
 			continue
 		}
-		out = append(out, freetier.PackageCredit{Name: name, Present: false})
+		out = append(out, freetier.PackageCredit{Name: name, CapacityPresent: false})
 	}
 	return out
 }

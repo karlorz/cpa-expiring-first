@@ -1336,16 +1336,16 @@ func TestStatusViewWorkBuddyRemainingBarsIncludeBonusPack(t *testing.T) {
 			AuthID: "used-fps.json", ObservedAt: now, PackageName: "Free Plan Subscription",
 			Remain: 40, Total: 100, ExpiresAt: expiry, Eligible: true,
 			Packages: []freetier.PackageCredit{
-				{Name: "Free Plan Subscription", Remain: 40, Total: 100, ExpiresAt: expiry},
-				{Name: "Bonus Pack", Remain: 80, Total: 100, ExpiresAt: expiry},
+				wbCap("Free Plan Subscription", 40, 100, 40, 100, expiry),
+				wbCap("Bonus Pack", 80, 100, 80, 100, expiry),
 			},
 		},
 		{
 			AuthID: "bonus-heavy.json", ObservedAt: now, PackageName: "Check-in Bonus Credits",
 			Remain: 100, Total: 100, ExpiresAt: expiry, Eligible: true,
 			Packages: []freetier.PackageCredit{
-				{Name: "Check-in Bonus Credits", Remain: 100, Total: 100, ExpiresAt: expiry},
-				{Name: "Bonus Pack", Remain: 9999, Total: 9999, ExpiresAt: expiry},
+				wbCap("Check-in Bonus Credits", 100, 100, 100, 100, expiry),
+				wbCap("Bonus Pack", 9999, 9999, 9999, 9999, expiry),
 			},
 		},
 	}
@@ -1410,9 +1410,13 @@ func TestStatusViewWorkBuddyRemainingBarsIncludeBonusPack(t *testing.T) {
 
 func TestStatusViewWorkBuddyAbsentBonusPackIsNotZeroPercent(t *testing.T) {
 	handler, sources := newTestHandler()
+	expiry := now.Add(48 * time.Hour)
 	sources.workbuddyObs = []probe.WorkBuddyObservation{{
 		AuthID: "fps-only.json", ObservedAt: now, PackageName: "Free Plan Subscription",
-		Remain: 395, Total: 500, ExpiresAt: now.Add(48 * time.Hour), Eligible: true,
+		Remain: 395, Total: 500, ExpiresAt: expiry, Eligible: true,
+		Packages: []freetier.PackageCredit{
+			wbCap("Free Plan Subscription", 395, 500, 395, 500, expiry),
+		},
 	}}
 	wb := handler.statusView(context.Background()).WorkBuddyGlobal
 	if len(wb.Accounts) != 1 {
@@ -1435,49 +1439,72 @@ func TestStatusViewWorkBuddyAbsentBonusPackIsNotZeroPercent(t *testing.T) {
 	}
 }
 
-func TestStatusViewWorkBuddyCapacityBarsAndUsedFPSFillFirst(t *testing.T) {
+func TestStatusViewWorkBuddyCycleExhaustedFPSBarStillCapacity(t *testing.T) {
 	handler, sources := newTestHandler()
-	expiry := now.Add(48 * time.Hour)
+	soon := now.Add(time.Hour)
+	later := now.Add(48 * time.Hour)
 	sources.workbuddyObs = []probe.WorkBuddyObservation{
 		{
 			AuthID: "used-fps.json", ObservedAt: now, PackageName: "Free Plan Subscription",
-			Remain: 79, Total: 100, ExpiresAt: expiry, Eligible: true,
+			Remain: 0, Total: 25, ExpiresAt: later, Eligible: false,
 			Packages: []freetier.PackageCredit{
-				{Name: "Free Plan Subscription", Remain: 0, Total: 25, ExpiresAt: expiry, Present: true},
-				{Name: "Free Plan Subscription", Remain: 79, Total: 100, ExpiresAt: expiry, Present: true},
-				{Name: "Check-in Bonus Credits", Remain: 0, Total: 25, ExpiresAt: expiry, Present: true},
-				{Name: "Check-in Bonus Credits", Remain: 45, Total: 425, ExpiresAt: expiry, Present: true},
-				{Name: "Bonus Pack", Remain: 0, Total: 30, ExpiresAt: expiry, Present: true},
-				{Name: "Bonus Pack", Remain: 450, Total: 480, ExpiresAt: expiry, Present: true},
+				wbCap("Free Plan Subscription", 0, 25, 79, 100, later),
+				wbCap("Check-in Bonus Credits", 0, 25, 45, 425, later),
+				wbCap("Bonus Pack", 0, 30, 450, 480, later),
 			},
 		},
 		{
 			AuthID: "used-checkin.json", ObservedAt: now, PackageName: "Check-in Bonus Credits",
-			Remain: 0, Total: 25, ExpiresAt: expiry, Eligible: true,
+			Remain: 5, Total: 25, ExpiresAt: soon, Eligible: true,
 			Packages: []freetier.PackageCredit{
-				{Name: "Check-in Bonus Credits", Remain: 0, Total: 25, ExpiresAt: expiry, Present: true},
-				{Name: "Check-in Bonus Credits", Remain: 55, Total: 425, ExpiresAt: expiry, Present: true},
-				{Name: "Bonus Pack", Remain: 99999, Total: 99999, ExpiresAt: expiry, Present: true},
+				wbCap("Check-in Bonus Credits", 5, 25, 5, 25, soon),
+				wbCap("Check-in Bonus Credits", 0, 25, 55, 425, later),
+				wbCap("Bonus Pack", 99999, 99999, 99999, 99999, later),
 			},
 		},
 	}
 	wb := handler.statusView(context.Background()).WorkBuddyGlobal
-	if wb.NextPick == nil || wb.NextPick.AuthID != "used-fps.json" || wb.Accounts[0].FillFirst != 100 {
-		t.Fatalf("next pick = %+v, want used FPS 79/100 fill-first 100", wb.NextPick)
+	if wb.NextPick == nil || wb.NextPick.AuthID != "used-checkin.json" || wb.Accounts[0].FillFirst != 100 {
+		t.Fatalf("next pick = %+v, want cycle-remaining Check-in fill-first 100", wb.NextPick)
 	}
-	assertRemainingBars(t, wb.Accounts[0].Packages, 79, 45, 450)
-	if wb.Accounts[0].Packages[0].Total != 100 || wb.Accounts[0].Packages[1].Total != 425 || wb.Accounts[0].Packages[2].Total != 480 {
-		t.Fatalf("FPS bars used CycleCapacity: %+v", wb.Accounts[0].Packages)
+	if wb.Accounts[1].AuthID != "used-fps.json" || wb.Accounts[1].Eligible || wb.Accounts[1].FillFirst != 0 {
+		t.Fatalf("second = %+v, want cycle-exhausted FPS fill-first 0", wb.Accounts[1])
 	}
-	if wb.Accounts[1].AuthID != "used-checkin.json" || wb.Accounts[1].FillFirst != 99 {
-		t.Fatalf("second = %+v, want used Check-in fill-first 99", wb.Accounts[1])
+	assertRemainingBars(t, wb.Accounts[1].Packages, 79, 45, 450)
+	if wb.Accounts[0].Remain != 5 || wb.Accounts[0].Total != 25 {
+		t.Fatalf("ranking remain = %v/%v, want sooner cycle 5/25", wb.Accounts[0].Remain, wb.Accounts[0].Total)
 	}
-	if wb.Accounts[1].Packages[1].Remain != 55 || wb.Accounts[1].Packages[1].Total != 425 {
-		t.Fatalf("duplicate Check-in bar = %+v, want 55/425", wb.Accounts[1].Packages[1])
+	if wb.Accounts[0].Packages[1].Remain != 55 || wb.Accounts[0].Packages[1].Total != 425 {
+		t.Fatalf("duplicate Check-in bar = %+v, want Capacity 55/425", wb.Accounts[0].Packages[1])
 	}
-	if wb.Accounts[1].Remain != 55 || wb.Accounts[1].Total != 425 {
-		t.Fatalf("ranking remain = %v/%v, want 55/425 matching the bar", wb.Accounts[1].Remain, wb.Accounts[1].Total)
+	body := string(mustWorkBuddyData(t, handler))
+	if !strings.Contains(body, `"remain":79`) || !strings.Contains(body, `"total":100`) {
+		t.Fatalf("/data missing Capacity remaining JSON: %s", body)
 	}
+}
+
+func wbCap(name string, remain, total, capRemain, capTotal float64, exp time.Time) freetier.PackageCredit {
+	return freetier.PackageCredit{
+		Name:            name,
+		Remain:          remain,
+		Total:           total,
+		ExpiresAt:       exp,
+		CapacityRemain:  capRemain,
+		CapacityTotal:   capTotal,
+		CapacityPresent: capTotal > 0,
+	}
+}
+
+func mustWorkBuddyData(t *testing.T, handler *Handler) []byte {
+	t.Helper()
+	resp, errHandle := handler.Handle(context.Background(), pluginapi.ManagementRequest{
+		Method: http.MethodGet,
+		Path:   "/v0/resource/plugins/expiring-first/data",
+	})
+	if errHandle != nil {
+		t.Fatal(errHandle)
+	}
+	return resp.Body
 }
 
 func workBuddyRemainingCellJS() string {

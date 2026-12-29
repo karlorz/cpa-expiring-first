@@ -16,16 +16,19 @@ import (
 const maxPersonalPackagePageSize = 100
 
 // PackageCredit is one personal credit package observed on WorkBuddy Global. ExpiresAt is zero
-// when the package expiry is missing or unparseable. Remain/Total are OAuth 资源包明细
-// CapacityRemain/CapacitySize when CapacitySize > 0. Present is false when CapacitySize is
-// missing or zero; CycleCapacity is never used as remaining. Total is the package size when
-// the meter reported one; zero means the remaining percent cannot be computed.
+// when the package expiry is missing or unparseable. Remain/Total are packageRemainUsed ranking
+// inputs (CycleCapacity when CycleCapacitySize > 0, else Capacity). CapacityRemain,
+// CapacityTotal, and CapacityPresent are OAuth 资源包明细 display meters and are never ranking
+// inputs. Total is the ranking package size when the meter reported one; zero means the ranking
+// remaining percent cannot be computed.
 type PackageCredit struct {
-	Name      string
-	Remain    float64
-	Total     float64
-	ExpiresAt time.Time
-	Present   bool
+	Name            string
+	Remain          float64
+	Total           float64
+	ExpiresAt       time.Time
+	CapacityRemain  float64
+	CapacityTotal   float64
+	CapacityPresent bool
 }
 
 // GlobalPersonalPackages reads personal credit packages for a WorkBuddy Global credential from
@@ -160,17 +163,20 @@ func parseGlobalPackagesBody(raw []byte) ([]PackageCredit, error) {
 		if account.CycleCapacitySize > 0 && account.CycleCapacityUsed > account.CycleCapacitySize {
 			return nil, fmt.Errorf("invalid meter capacity")
 		}
-		remain, size, present := packageCapacityRemainSize(account)
+		remain, _, size := packageRemainUsed(account)
+		capRemain, capSize, capPresent := packageCapacityRemainSize(account)
 		var expiresAt time.Time
 		if expSec := personalPackageExpiryUnix(account.CycleEndTime); expSec > 0 {
 			expiresAt = time.Unix(expSec, 0).UTC()
 		}
 		out = append(out, PackageCredit{
-			Name:      strings.TrimSpace(account.PackageName),
-			Remain:    float64(remain),
-			Total:     float64(size),
-			ExpiresAt: expiresAt,
-			Present:   present,
+			Name:            strings.TrimSpace(account.PackageName),
+			Remain:          float64(remain),
+			Total:           float64(size),
+			ExpiresAt:       expiresAt,
+			CapacityRemain:  float64(capRemain),
+			CapacityTotal:   float64(capSize),
+			CapacityPresent: capPresent,
 		})
 	}
 	return out, nil
