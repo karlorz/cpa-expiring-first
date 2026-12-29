@@ -103,6 +103,7 @@ const StatusHTML = `<!doctype html>
     h1 { font-size: 1.2rem; }
     .grid { grid-template-columns: 1fr 1fr; }
     #combined-accounts .table-wrap { display: none; }
+    #workbuddy-accounts .table-wrap { display: none; }
     .account-cards { display: grid; gap: 0.75rem; }
     .account-card .file-name { -webkit-line-clamp: unset; display: block; overflow: visible; }
     .table-wrap table { min-width: 0; width: 100%; }
@@ -121,14 +122,20 @@ const StatusHTML = `<!doctype html>
   .wb-footer { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; justify-content: space-between; margin-top: 0.75rem; color: var(--text-muted); font-size: 0.8rem; }
   .dot { display: inline-block; width: 0.5rem; height: 0.5rem; border-radius: 999px; background: var(--success); margin-right: 0.35rem; vertical-align: middle; }
   .dot.off { background: var(--text-muted); }
-  #workbuddy-global tr.wb-next { background: var(--highlight); }
-  #workbuddy-global tr.wb-exhausted { color: var(--text-muted); }
+  #workbuddy-global tr.wb-next, #workbuddy-global .account-card.wb-next { background: var(--highlight); }
+  #workbuddy-global tr.wb-exhausted, #workbuddy-global .account-card.wb-exhausted { color: var(--text-muted); }
   #workbuddy-global .expires { color: var(--warning); font-weight: 600; }
-  #workbuddy-global .wb-remain { margin-top: 0.45rem; }
+  #workbuddy-global .wb-remain { margin-top: 0.45rem; min-width: 0; }
   #workbuddy-global .wb-remain:first-child { margin-top: 0; }
-  #workbuddy-global .wb-remain-label { display: flex; justify-content: space-between; gap: 0.35rem; align-items: baseline; font-size: 0.72rem; color: var(--text-muted); }
-  #workbuddy-global .wb-remain.empty .wb-remain-label { opacity: 0.75; }
+  #workbuddy-global .wb-remain-label { display: flex; justify-content: space-between; gap: 0.5rem; align-items: baseline; font-size: 0.72rem; color: var(--text-muted); min-width: 0; }
+  #workbuddy-global .wb-remain-name { display: flex; flex-wrap: wrap; gap: 0.25rem; align-items: center; min-width: 0; }
+  #workbuddy-global .wb-remain-value { overflow-wrap: anywhere; text-align: right; font-variant-numeric: tabular-nums; white-space: normal; }
+  #workbuddy-global .wb-remain.missing .wb-remain-label { opacity: 0.85; }
+  #workbuddy-global .wb-remain.missing .bar { background: repeating-linear-gradient(-45deg, var(--surface-subtle) 0 4px, transparent 4px 8px); border: 1px dashed var(--border); }
+  #workbuddy-global .wb-remain.display-only .bar span { background: #64748b; opacity: 0.55; }
+  #workbuddy-global .wb-remain .bar { min-width: 0; }
   .bar span.muted { background: transparent; }
+  #workbuddy-accounts .account-card .wb-remain-label { flex-wrap: wrap; }
   @media (prefers-color-scheme: dark) {
     .pill.expiry, .pill.next { background: #1e3a5f; color: #93c5fd; }
   }
@@ -166,6 +173,7 @@ const StatusHTML = `<!doctype html>
       <div>
         <h2>WorkBuddy Global <span class="pill expiry">expiry-first</span></h2>
         <p class="muted">Single-provider picks, ranked by applied fill-first / usage queue of remaining <strong>Free Plan Subscription</strong> or <strong>Check-in Bonus Credits</strong>. Remaining shows those two plus <strong>Bonus Pack</strong> (display only).</p>
+        <p class="muted">Remaining is OAuth 资源包明细 Capacity remain/size.</p>
       </div>
       <div class="pill info">freetier / workbuddyglobal · in-memory snapshot</div>
     </div>
@@ -843,39 +851,87 @@ const StatusHTML = `<!doctype html>
     }
   }
 
+  function formatCapacityAmount(value) {
+    var n = Number(value);
+    if (!isFinite(n)) { return '0'; }
+    if (Math.abs(n - Math.round(n)) < 1e-9) { return String(Math.round(n)); }
+    return String(Number(n.toFixed(2)));
+  }
+
   function workBuddyRemainingCell(account) {
     var box = el('div', 'usage');
     var byName = {};
     (account.packages || []).forEach(function (pkg) {
       var key = String(pkg && pkg.name ? pkg.name : '').toLowerCase().replace(/^\s+|\s+$/g, '');
-      if (key && !byName[key]) { byName[key] = pkg; }
+      if (!key) { return; }
+      var prev = byName[key];
+      var total = Number(pkg.total);
+      var remain = Number(pkg.remain);
+      if (!prev || total > Number(prev.total) || (total === Number(prev.total) && remain > Number(prev.remain))) {
+        byName[key] = pkg;
+      }
     });
     workBuddyBarNames.forEach(function (name) {
       var pkg = byName[name.toLowerCase()] || {};
+      var displayOnly = pkg.display_only === true || name.toLowerCase() === 'bonus pack';
+      var present = pkg.present === true;
+      if (pkg.present == null && Number(pkg.total) > 0) { present = true; }
       var remain = Number(pkg.remain);
-      var absent = pkg.remain == null || pkg.remain === '' || isNaN(remain) || remain <= 0;
+      var total = Number(pkg.total);
       var left = pkg.remaining_percent;
+      if (left == null && present && total > 0) { left = remain / total * 100; }
       if (left == null) { left = 0; }
       left = Math.max(0, Math.min(100, Number(left) || 0));
-      var row = el('div', absent ? 'wb-remain empty' : 'wb-remain');
+      var rowClass = 'wb-remain';
+      if (!present) { rowClass += ' missing'; }
+      else if (displayOnly) { rowClass += ' display-only'; }
+      var row = el('div', rowClass);
       var label = el('div', 'wb-remain-label');
-      label.appendChild(el('span', null, workBuddyPackageShort(name)));
-      label.appendChild(el('code', null, formatQuotaPercent(left) + '% left'));
+      var nameBox = el('span', 'wb-remain-name');
+      nameBox.appendChild(el('span', null, workBuddyPackageShort(name)));
+      if (displayOnly) { nameBox.appendChild(el('span', 'pill info', 'display only')); }
+      label.appendChild(nameBox);
+      var value = el('code', 'wb-remain-value');
+      if (!present) {
+        value.textContent = 'Not supplied';
+      } else {
+        value.textContent = formatCapacityAmount(remain) + ' / ' + formatCapacityAmount(total) + ' · ' + formatQuotaPercent(left) + '% left';
+      }
+      label.appendChild(value);
       row.appendChild(label);
       var wrap = el('div', 'bar');
       var fill = el('span');
-      if (absent) {
+      if (!present) {
         fill.style.width = '0%';
         fill.className = 'muted';
       } else {
         fill.style.width = left + '%';
-        if (left <= 25) { fill.className = 'warn'; }
+        if (!displayOnly && left > 0 && left <= 15) { fill.className = 'warn'; }
       }
       wrap.appendChild(fill);
       row.appendChild(wrap);
       box.appendChild(row);
     });
     return box;
+  }
+
+  function workBuddyAccountCard(account) {
+    var card = el('div', 'account-card' + (account.next_pick ? ' wb-next' : (account.eligible ? '' : ' wb-exhausted')));
+    var meta = el('div', 'account-card-meta');
+    var order = el('div', 'ff-cell');
+    if (account.fill_first_assigned) {
+      if (account.fill_first_order) { order.appendChild(el('div', null, '#' + account.fill_first_order)); }
+      order.appendChild(el('div', 'muted', 'prio ' + String(account.fill_first)));
+    }
+    if (account.next_pick) { order.appendChild(el('span', 'pill next', 'next')); }
+    meta.appendChild(order);
+    meta.appendChild(el('span', account.eligible ? 'pill ok' : 'pill exhausted', account.state || (account.eligible ? 'eligible' : 'exhausted')));
+    card.appendChild(meta);
+    card.appendChild(workBuddyAccountCell(account));
+    card.appendChild(el('div', 'muted', account.package || '—'));
+    card.appendChild(workBuddyRemainingCell(account));
+    card.appendChild(el('div', account.eligible ? 'expires' : 'muted', account.expires_in || '—'));
+    return card;
   }
 
   function workBuddyAccountCell(account) {
@@ -962,7 +1018,11 @@ const StatusHTML = `<!doctype html>
         });
       }
     }
-    replace(document.getElementById('workbuddy-accounts'), [wrap]);
+    var cards = el('div', 'account-cards');
+    (wb.accounts || []).forEach(function (account) {
+      cards.appendChild(workBuddyAccountCard(account));
+    });
+    replace(document.getElementById('workbuddy-accounts'), rows.length ? [wrap, cards] : [wrap]);
   }
 
   // fetchData loads the cached snapshot. It never sends the management key, so it is safe on the

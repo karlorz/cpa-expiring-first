@@ -32,7 +32,7 @@ func expiryTestBody(t *testing.T, accounts []map[string]any) []byte {
 func TestGlobalPersonalPackagesUsesFixedGlobalMeter(t *testing.T) {
 	now := time.Date(2026, 12, 29, 3, 0, 0, 0, time.UTC)
 	body := expiryTestBody(t, []map[string]any{
-		{"PackageName": "Free Plan Subscription", "CycleCapacitySize": 500, "CycleCapacityRemain": 125, "CycleEndTime": "2027-01-05 12:00:00"},
+		{"PackageName": "Free Plan Subscription", "CapacitySize": 500, "CapacityRemain": 125, "CycleCapacitySize": 500, "CycleCapacityRemain": 125, "CycleEndTime": "2027-01-05 12:00:00"},
 		{"PackageName": "Check-in Bonus Credits", "CapacitySize": 100, "CapacityRemain": 40, "CycleEndTime": "2027-01-03 08:00:00"},
 	})
 	stub := &stubHTTP{serve: func(req host.HTTPRequest) (host.HTTPResponse, error) {
@@ -228,14 +228,64 @@ func TestParseGlobalPackagesBodyFailsClosedAtFullPage(t *testing.T) {
 
 func TestParseGlobalPackagesBodyHandlesMissingExpiryAndClamps(t *testing.T) {
 	body := `{"code":0,"data":{"Response":{"Data":{"Accounts":[` +
-		`{"PackageName":" Check-in Bonus Credits ","CycleCapacitySize":100,"CycleCapacityRemain":150,"CycleEndTime":"bad-date"},` +
+		`{"PackageName":" Check-in Bonus Credits ","CapacitySize":100,"CapacityRemain":150,"CycleEndTime":"bad-date"},` +
 		`{"PackageName":"Bonus Pack","CapacitySize":100,"CapacityRemain":80,"CycleEndTime":"2027-01-01 00:00:00"}` +
 		`]}}}}`
 	pkgs, errParse := parseGlobalPackagesBody([]byte(body))
 	if errParse != nil || len(pkgs) != 2 {
 		t.Fatalf("pkgs=%v err=%v", pkgs, errParse)
 	}
-	if pkgs[0].Name != "Check-in Bonus Credits" || pkgs[0].Remain != 100 || !pkgs[0].ExpiresAt.IsZero() {
-		t.Fatalf("pkg[0] = %+v, want trimmed name, clamped remain 100, zero expiry", pkgs[0])
+	if pkgs[0].Name != "Check-in Bonus Credits" || pkgs[0].Remain != 100 || !pkgs[0].Present || !pkgs[0].ExpiresAt.IsZero() {
+		t.Fatalf("pkg[0] = %+v, want trimmed name, clamped remain 100, present, zero expiry", pkgs[0])
+	}
+}
+
+func TestParseGlobalPackagesBodyUsesCapacityNotCycleCapacity(t *testing.T) {
+	body := expiryTestBody(t, []map[string]any{
+		{
+			"PackageName": "Free Plan Subscription", "CycleCapacitySize": 25, "CycleCapacityRemain": 0, "CycleCapacityUsed": 25,
+			"CapacitySize": 100, "CapacityRemain": 79, "CycleEndTime": "2027-01-05 12:00:00",
+		},
+		{
+			"PackageName": "Check-in Bonus Credits", "CycleCapacitySize": 25, "CycleCapacityRemain": 0, "CycleCapacityUsed": 25,
+			"CapacitySize": 425, "CapacityRemain": 45, "CycleEndTime": "2027-01-05 12:00:00",
+		},
+		{
+			"PackageName": "Bonus Pack", "CycleCapacitySize": 30, "CycleCapacityRemain": 0, "CycleCapacityUsed": 30,
+			"CapacitySize": 480, "CapacityRemain": 450, "CycleEndTime": "2027-01-05 12:00:00",
+		},
+	})
+	pkgs, errParse := parseGlobalPackagesBody(body)
+	if errParse != nil {
+		t.Fatal(errParse)
+	}
+	if len(pkgs) != 3 {
+		t.Fatalf("packages = %+v", pkgs)
+	}
+	if pkgs[0].Remain != 79 || pkgs[0].Total != 100 || !pkgs[0].Present {
+		t.Fatalf("FPS = %+v, want 79/100 present", pkgs[0])
+	}
+	if pkgs[1].Remain != 45 || pkgs[1].Total != 425 || !pkgs[1].Present {
+		t.Fatalf("Check-in = %+v, want 45/425 present", pkgs[1])
+	}
+	if pkgs[2].Remain != 450 || pkgs[2].Total != 480 || !pkgs[2].Present {
+		t.Fatalf("Bonus Pack = %+v, want 450/480 present", pkgs[2])
+	}
+}
+
+func TestParseGlobalPackagesBodyCycleCapacityOnlyIsNotSupplied(t *testing.T) {
+	body := expiryTestBody(t, []map[string]any{
+		{"PackageName": "Free Plan Subscription", "CycleCapacitySize": 25, "CycleCapacityRemain": 0, "CycleCapacityUsed": 25},
+		{"PackageName": "Bonus Pack", "CycleCapacitySize": 30, "CycleCapacityRemain": 0},
+	})
+	pkgs, errParse := parseGlobalPackagesBody(body)
+	if errParse != nil || len(pkgs) != 2 {
+		t.Fatalf("pkgs=%v err=%v", pkgs, errParse)
+	}
+	if pkgs[0].Present || pkgs[0].Remain != 0 || pkgs[0].Total != 0 {
+		t.Fatalf("CycleCapacity-only FPS = %+v, want present=false remain/total 0", pkgs[0])
+	}
+	if pkgs[1].Present || pkgs[1].Remain != 0 || pkgs[1].Total != 0 {
+		t.Fatalf("CycleCapacity-only Bonus Pack = %+v, want present=false", pkgs[1])
 	}
 }

@@ -16,13 +16,16 @@ import (
 const maxPersonalPackagePageSize = 100
 
 // PackageCredit is one personal credit package observed on WorkBuddy Global. ExpiresAt is zero
-// when the package expiry is missing or unparseable. Total is the package size when the meter
-// reported one; zero means the remaining percent cannot be computed.
+// when the package expiry is missing or unparseable. Remain/Total are OAuth 资源包明细
+// CapacityRemain/CapacitySize when CapacitySize > 0. Present is false when CapacitySize is
+// missing or zero; CycleCapacity is never used as remaining. Total is the package size when
+// the meter reported one; zero means the remaining percent cannot be computed.
 type PackageCredit struct {
 	Name      string
 	Remain    float64
 	Total     float64
 	ExpiresAt time.Time
+	Present   bool
 }
 
 // GlobalPersonalPackages reads personal credit packages for a WorkBuddy Global credential from
@@ -157,7 +160,7 @@ func parseGlobalPackagesBody(raw []byte) ([]PackageCredit, error) {
 		if account.CycleCapacitySize > 0 && account.CycleCapacityUsed > account.CycleCapacitySize {
 			return nil, fmt.Errorf("invalid meter capacity")
 		}
-		remain, _, size := packageRemainUsed(account)
+		remain, size, present := packageCapacityRemainSize(account)
 		var expiresAt time.Time
 		if expSec := personalPackageExpiryUnix(account.CycleEndTime); expSec > 0 {
 			expiresAt = time.Unix(expSec, 0).UTC()
@@ -167,6 +170,7 @@ func parseGlobalPackagesBody(raw []byte) ([]PackageCredit, error) {
 			Remain:    float64(remain),
 			Total:     float64(size),
 			ExpiresAt: expiresAt,
+			Present:   present,
 		})
 	}
 	return out, nil
@@ -182,6 +186,23 @@ func rawJSONObject(raw []byte) (map[string]json.RawMessage, error) {
 		return nil, fmt.Errorf("decode json object failed")
 	}
 	return obj, nil
+}
+
+// packageCapacityRemainSize reads OAuth 资源包明细 Capacity remain/size. CycleCapacity is
+// ignored even when it is the only meter on the row. CapacitySize <= 0 is not supplied.
+func packageCapacityRemainSize(account billingResourceAccount) (remain, size int64, present bool) {
+	if account.CapacitySize <= 0 {
+		return 0, 0, false
+	}
+	size = account.CapacitySize
+	remain = account.CapacityRemain
+	if remain < 0 {
+		remain = 0
+	}
+	if remain > size {
+		remain = size
+	}
+	return remain, size, true
 }
 
 func personalPackageExpiryUnix(raw string) int64 {

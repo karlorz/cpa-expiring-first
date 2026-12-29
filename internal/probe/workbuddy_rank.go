@@ -32,7 +32,7 @@ type workBuddyRankKey struct {
 
 func workBuddyQualifyingPackages(packages []freetier.PackageCredit, now time.Time) []freetier.PackageCredit {
 	var out []freetier.PackageCredit
-	for _, pkg := range packages {
+	for _, pkg := range workBuddyDominantPackages(packages) {
 		if workBuddyTargetPackage(pkg.Name) && pkg.Remain > 0 && !math.IsNaN(pkg.Remain) && pkg.ExpiresAt.After(now) {
 			out = append(out, pkg)
 		}
@@ -42,10 +42,54 @@ func workBuddyQualifyingPackages(packages []freetier.PackageCredit, now time.Tim
 
 func workBuddyConsoleNamedPackages(packages []freetier.PackageCredit) []freetier.PackageCredit {
 	var out []freetier.PackageCredit
-	for _, pkg := range packages {
+	for _, pkg := range workBuddyDominantPackages(packages) {
 		if workBuddyConsolePackage(pkg.Name) {
 			out = append(out, pkg)
 		}
+	}
+	return out
+}
+
+func workBuddyPackagePresent(pkg freetier.PackageCredit) bool {
+	return pkg.Present || (pkg.Total > 0 && !math.IsNaN(pkg.Total))
+}
+
+func workBuddyNamedPackageBetter(candidate, current freetier.PackageCredit) bool {
+	if candidate.Total != current.Total {
+		return candidate.Total > current.Total
+	}
+	return candidate.Remain > current.Remain
+}
+
+func workBuddyPackageNameKey(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
+}
+
+// workBuddyDominantPackages drops same-name rows with a strictly smaller Total
+// (CapacitySize). CycleCapacity 0/25 is ignored when a Capacity 55/425 row
+// exists. Same-size rows with different expiries are kept so later packs stay
+// eligible after the first expiry.
+func workBuddyDominantPackages(packages []freetier.PackageCredit) []freetier.PackageCredit {
+	maxTotal := make(map[string]float64)
+	for _, pkg := range packages {
+		key := workBuddyPackageNameKey(pkg.Name)
+		if key == "" || math.IsNaN(pkg.Total) {
+			continue
+		}
+		if pkg.Total > maxTotal[key] {
+			maxTotal[key] = pkg.Total
+		}
+	}
+	out := make([]freetier.PackageCredit, 0, len(packages))
+	for _, pkg := range packages {
+		key := workBuddyPackageNameKey(pkg.Name)
+		if key == "" {
+			continue
+		}
+		if maxTotal[key] > 0 && pkg.Total < maxTotal[key] {
+			continue
+		}
+		out = append(out, pkg)
 	}
 	return out
 }
@@ -60,29 +104,42 @@ var WorkBuddyRemainingBarNames = []string{
 
 func workBuddyPackageByName(packages []freetier.PackageCredit, name string) (freetier.PackageCredit, bool) {
 	want := strings.ToLower(strings.TrimSpace(name))
+	var best freetier.PackageCredit
+	found := false
 	for _, pkg := range packages {
-		if strings.ToLower(strings.TrimSpace(pkg.Name)) == want {
-			return pkg, true
+		if strings.ToLower(strings.TrimSpace(pkg.Name)) != want {
+			continue
+		}
+		if !found || workBuddyNamedPackageBetter(pkg, best) {
+			best = pkg
+			found = true
 		}
 	}
-	return freetier.PackageCredit{}, false
+	return best, found
 }
 
 // WorkBuddyConsolePackages returns the three remaining-bar packages in display
-// order. A missing name is a zero remain/total row; totals are never invented.
+// order. A missing name is present=false with zero remain/total; totals are
+// never invented from CycleCapacity. Duplicate names keep the largest Total,
+// then the largest remain.
 func WorkBuddyConsolePackages(o WorkBuddyObservation) []freetier.PackageCredit {
 	packages := append([]freetier.PackageCredit(nil), o.Packages...)
 	if name := strings.TrimSpace(o.PackageName); name != "" {
 		if _, found := workBuddyPackageByName(packages, name); !found {
-			packages = append([]freetier.PackageCredit{{
+			fallback := freetier.PackageCredit{
 				Name: o.PackageName, Remain: o.Remain, Total: o.Total, ExpiresAt: o.ExpiresAt,
-			}}, packages...)
+			}
+			if workBuddyPackagePresent(fallback) || (fallback.Remain > 0 && !math.IsNaN(fallback.Remain)) {
+				fallback.Present = true
+			}
+			packages = append([]freetier.PackageCredit{fallback}, packages...)
 		}
 	}
 	out := make([]freetier.PackageCredit, 0, len(WorkBuddyRemainingBarNames))
 	for _, name := range WorkBuddyRemainingBarNames {
-		if pkg, found := workBuddyPackageByName(packages, name); found {
+		if pkg, found := workBuddyPackageByName(packages, name); found && workBuddyPackagePresent(pkg) {
 			pkg.Name = name
+			pkg.Present = true
 			if math.IsNaN(pkg.Remain) {
 				pkg.Remain = 0
 			}
@@ -92,7 +149,7 @@ func WorkBuddyConsolePackages(o WorkBuddyObservation) []freetier.PackageCredit {
 			out = append(out, pkg)
 			continue
 		}
-		out = append(out, freetier.PackageCredit{Name: name})
+		out = append(out, freetier.PackageCredit{Name: name, Present: false})
 	}
 	return out
 }
