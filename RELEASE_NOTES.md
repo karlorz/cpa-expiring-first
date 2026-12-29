@@ -1,3 +1,7 @@
+## v0.3.46
+
+- WorkBuddy Global usage fetch is same-vendor serial with a 600ms gap, matching FreeTier 2API `batchAccountGap` / `runGroupedBatch`, so a six-account cycle does not burst into WorkBuddy WAF HTTP 429. Other providers keep `maxConcurrentProbes = 4`. A 429 stays a transient fetch error: the catalog row is kept, last success overlays as stale, and this cycle does not retry the billing POST.
+
 ## v0.3.45
 
 - WorkBuddy Global console keeps every currently listed host auth and shows last successful usage as **stale**, or an **error** stub, when this cycle's usage fetch fails. Picks and fill-first priority writes stay fail-closed on this-cycle successes only. A failed credential listing no longer wipes the last catalog.

@@ -1489,6 +1489,20 @@ func TestWorkBuddyNoSharedCooldownOrQuotaContamination(t *testing.T) {
 	}
 }
 
+func withWorkBuddyPacing(t *testing.T, gap time.Duration, sleep func(context.Context, <-chan struct{}, time.Duration) error) {
+	t.Helper()
+	origGap := workBuddyAccountGap
+	origSleep := workBuddySleep
+	workBuddyAccountGap = gap
+	if sleep != nil {
+		workBuddySleep = sleep
+	}
+	t.Cleanup(func() {
+		workBuddyAccountGap = origGap
+		workBuddySleep = origSleep
+	})
+}
+
 func TestWorkBuddyFlagToggleInFlightPreventsProbesAndPublish(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	body := wbMeterBody(t, []map[string]any{wbPack("Free Plan Subscription", 100, now.Add(12*time.Hour))})
@@ -1507,7 +1521,7 @@ func TestWorkBuddyFlagToggleInFlightPreventsProbesAndPublish(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("opt-out mid-flight blocks publish and new probes", func(t *testing.T) {
-		fake, candsPtr := buildFake(12)
+		fake, candsPtr := buildFake(6)
 		cands := *candsPtr
 		var meterCalls atomic.Int32
 		started := make(chan struct{})
@@ -1518,7 +1532,7 @@ func TestWorkBuddyFlagToggleInFlightPreventsProbesAndPublish(t *testing.T) {
 			if !strings.Contains(req.URL, "get-user-resource") {
 				return host.HTTPResponse{}, errors.New("unexpected non-meter request")
 			}
-			if meterCalls.Add(1) == maxConcurrentProbes {
+			if meterCalls.Add(1) == 1 {
 				close(started)
 			}
 			<-release
@@ -1536,7 +1550,7 @@ func TestWorkBuddyFlagToggleInFlightPreventsProbesAndPublish(t *testing.T) {
 		select {
 		case <-started:
 		case <-time.After(10 * time.Second):
-			t.Fatal("timed out waiting for initial concurrent probes")
+			t.Fatal("timed out waiting for the in-flight meter call")
 		}
 		worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: false\nwrite_priorities: true\n"))
 		if got, ok := worker.PickWorkBuddyGlobalExpiry(cands); ok || got != "" {
@@ -1548,8 +1562,8 @@ func TestWorkBuddyFlagToggleInFlightPreventsProbesAndPublish(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("Refresh did not finish after opt-out")
 		}
-		if gotCalls := meterCalls.Load(); gotCalls != maxConcurrentProbes {
-			t.Fatalf("meter HTTP calls = %d, want %d (no new probes after opt-out)", gotCalls, maxConcurrentProbes)
+		if gotCalls := meterCalls.Load(); gotCalls != 1 {
+			t.Fatalf("meter HTTP calls = %d, want 1 (no new probes after opt-out)", gotCalls)
 		}
 		if got, ok := worker.PickWorkBuddyGlobalExpiry(cands); ok || got != "" {
 			t.Fatalf("in-flight cycle published after opt-out: %q %v", got, ok)
@@ -1574,7 +1588,7 @@ func TestWorkBuddyFlagToggleInFlightPreventsProbesAndPublish(t *testing.T) {
 	})
 
 	t.Run("opt-out then opt-in during in-flight still discards old cycle", func(t *testing.T) {
-		fake, candsPtr := buildFake(4)
+		fake, candsPtr := buildFake(3)
 		cands := *candsPtr
 		var meterCalls atomic.Int32
 		started := make(chan struct{})
@@ -1584,7 +1598,7 @@ func TestWorkBuddyFlagToggleInFlightPreventsProbesAndPublish(t *testing.T) {
 		var block atomic.Bool
 		block.Store(true)
 		fake.setServe(func(req host.HTTPRequest) (host.HTTPResponse, error) {
-			if meterCalls.Add(1) == maxConcurrentProbes {
+			if meterCalls.Add(1) == 1 {
 				close(started)
 			}
 			if block.Load() {
@@ -1624,6 +1638,251 @@ func TestWorkBuddyFlagToggleInFlightPreventsProbesAndPublish(t *testing.T) {
 		worker.Refresh(ctx, fake)
 		if _, ok := worker.PickWorkBuddyGlobalExpiry(cands); !ok {
 			t.Fatal("clean enabled cycle after toggle must publish")
+		}
+	})
+}
+
+func TestWorkBuddyGlobalUsageFetchesAreSerialWithGap(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	body := wbMeterBody(t, []map[string]any{wbPack("Free Plan Subscription", 100, now.Add(12*time.Hour))})
+	var mu sync.Mutex
+	var events []string
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	withWorkBuddyPacing(t, 600*time.Millisecond, func(ctx context.Context, abort <-chan struct{}, d time.Duration) error {
+		mu.Lock()
+		events = append(events, "gap:"+d.String())
+		mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+		if abort != nil {
+			select {
+			case <-abort:
+				return errWorkBuddyCycleInactive
+			default:
+			}
+		}
+		return nil
+	})
+
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}}
+	cands := make([]pluginapi.SchedulerAuthCandidate, 0, 3)
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("wb-pace-%d.json", i)
+		file, raw := wbCredentialFile(id, "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-" + id})
+		fake.files = append(fake.files, file)
+		fake.auth[file.AuthIndex] = raw
+		cands = append(cands, pluginapi.SchedulerAuthCandidate{ID: id, Provider: "freetier"})
+	}
+	fake.setServe(func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		if !strings.Contains(req.URL, "get-user-resource") {
+			return host.HTTPResponse{}, errors.New("unexpected non-meter request")
+		}
+		n := inFlight.Add(1)
+		for {
+			old := maxInFlight.Load()
+			if n <= old || maxInFlight.CompareAndSwap(old, n) {
+				break
+			}
+		}
+		mu.Lock()
+		events = append(events, "meter:"+req.AuthIndex)
+		mu.Unlock()
+		time.Sleep(5 * time.Millisecond)
+		inFlight.Add(-1)
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: body}, nil
+	})
+
+	worker := NewWorker(router.NewMemoryQuota())
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nwrite_priorities: false\n"))
+	worker.Refresh(context.Background(), fake)
+	if got := maxInFlight.Load(); got != 1 {
+		t.Fatalf("overlapping WorkBuddy meter HTTPDo = %d, want peak 1", got)
+	}
+	mu.Lock()
+	gotEvents := append([]string(nil), events...)
+	mu.Unlock()
+	want := []string{
+		"meter:idx-wb-pace-0.json",
+		"gap:600ms",
+		"meter:idx-wb-pace-1.json",
+		"gap:600ms",
+		"meter:idx-wb-pace-2.json",
+	}
+	if len(gotEvents) != len(want) {
+		t.Fatalf("pace events = %v, want %v", gotEvents, want)
+	}
+	for i := range want {
+		if gotEvents[i] != want[i] {
+			t.Fatalf("pace events = %v, want %v", gotEvents, want)
+		}
+	}
+	if _, ok := worker.PickWorkBuddyGlobalExpiry(cands); !ok {
+		t.Fatal("paced cycle must still publish")
+	}
+}
+
+func TestWorkBuddyCancelAndOptOutDuringGapOrFirstCall(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	body := wbMeterBody(t, []map[string]any{wbPack("Free Plan Subscription", 100, now.Add(12*time.Hour))})
+	build := func() *wbFakeHost {
+		fake := &wbFakeHost{auth: map[string]json.RawMessage{}}
+		for i := 0; i < 3; i++ {
+			id := fmt.Sprintf("wb-stop-%d.json", i)
+			file, raw := wbCredentialFile(id, "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-" + id})
+			fake.files = append(fake.files, file)
+			fake.auth[file.AuthIndex] = raw
+		}
+		return fake
+	}
+	cands := []pluginapi.SchedulerAuthCandidate{
+		{ID: "wb-stop-0.json", Provider: "freetier"},
+		{ID: "wb-stop-1.json", Provider: "freetier"},
+		{ID: "wb-stop-2.json", Provider: "freetier"},
+	}
+
+	t.Run("cancel during gap", func(t *testing.T) {
+		fake := build()
+		var meterCalls atomic.Int32
+		gapStarted := make(chan struct{})
+		withWorkBuddyPacing(t, 600*time.Millisecond, func(ctx context.Context, abort <-chan struct{}, d time.Duration) error {
+			close(gapStarted)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-abort:
+				return errWorkBuddyCycleInactive
+			}
+		})
+		fake.setServe(func(req host.HTTPRequest) (host.HTTPResponse, error) {
+			meterCalls.Add(1)
+			return host.HTTPResponse{StatusCode: http.StatusOK, Body: body}, nil
+		})
+		worker := NewWorker(router.NewMemoryQuota())
+		worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nwrite_priorities: false\n"))
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			worker.Refresh(ctx, fake)
+		}()
+		select {
+		case <-gapStarted:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for gap after first meter call")
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("Refresh did not finish after cancel during gap")
+		}
+		if got := meterCalls.Load(); got != 1 {
+			t.Fatalf("meter HTTP calls = %d, want 1", got)
+		}
+		if got, ok := worker.PickWorkBuddyGlobalExpiry(cands); ok || got != "" {
+			t.Fatalf("snapshot published after cancel during gap: %q %v", got, ok)
+		}
+	})
+
+	t.Run("opt-out during gap", func(t *testing.T) {
+		fake := build()
+		var meterCalls atomic.Int32
+		gapStarted := make(chan struct{})
+		withWorkBuddyPacing(t, 600*time.Millisecond, func(ctx context.Context, abort <-chan struct{}, d time.Duration) error {
+			close(gapStarted)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-abort:
+				return errWorkBuddyCycleInactive
+			}
+		})
+		fake.setServe(func(req host.HTTPRequest) (host.HTTPResponse, error) {
+			meterCalls.Add(1)
+			return host.HTTPResponse{StatusCode: http.StatusOK, Body: body}, nil
+		})
+		worker := NewWorker(router.NewMemoryQuota())
+		worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nwrite_priorities: false\n"))
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			worker.Refresh(context.Background(), fake)
+		}()
+		select {
+		case <-gapStarted:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for gap after first meter call")
+		}
+		worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: false\n"))
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("Refresh did not finish after opt-out during gap")
+		}
+		if got := meterCalls.Load(); got != 1 {
+			t.Fatalf("meter HTTP calls = %d, want 1", got)
+		}
+		if got, ok := worker.PickWorkBuddyGlobalExpiry(cands); ok || got != "" {
+			t.Fatalf("snapshot published after opt-out during gap: %q %v", got, ok)
+		}
+	})
+
+	t.Run("cancel during first call", func(t *testing.T) {
+		fake := build()
+		var meterCalls atomic.Int32
+		var gapCalled atomic.Bool
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		defer releaseOnce.Do(func() { close(release) })
+		withWorkBuddyPacing(t, 600*time.Millisecond, func(ctx context.Context, abort <-chan struct{}, d time.Duration) error {
+			gapCalled.Store(true)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return errWorkBuddyCycleInactive
+		})
+		fake.setServe(func(req host.HTTPRequest) (host.HTTPResponse, error) {
+			if meterCalls.Add(1) == 1 {
+				close(started)
+			}
+			<-release
+			return host.HTTPResponse{StatusCode: http.StatusOK, Body: body}, nil
+		})
+		worker := NewWorker(router.NewMemoryQuota())
+		worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nwrite_priorities: false\n"))
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			worker.Refresh(ctx, fake)
+		}()
+		select {
+		case <-started:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for first meter call")
+		}
+		cancel()
+		releaseOnce.Do(func() { close(release) })
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("Refresh did not finish after cancel during first call")
+		}
+		if got := meterCalls.Load(); got != 1 {
+			t.Fatalf("meter HTTP calls = %d, want 1", got)
+		}
+		if gapCalled.Load() {
+			t.Fatal("gap sleep ran after cancel during the first call")
+		}
+		if got, ok := worker.PickWorkBuddyGlobalExpiry(cands); ok || got != "" {
+			t.Fatalf("snapshot published after cancel during first call: %q %v", got, ok)
 		}
 	})
 }
