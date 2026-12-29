@@ -4,7 +4,7 @@ A [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) scheduler plugin f
 
 This is the `karlorz` fork of [magoz/cpa-expiring-first](https://github.com/magoz/cpa-expiring-first). It keeps the weekly-soonest ranking and the sticky fallback, and adds:
 
-- **In-process quota probes** for Antigravity, Claude, Codex, xAI and FreeTier WorkBuddy, run on a background interval. The plugin no longer depends on an external writer for its readings.
+- **In-process quota probes** for Antigravity, Claude, Codex and xAI, run on a background interval. The plugin no longer depends on an external writer for its readings. FreeTier / WorkBuddy stays with FreeTier 2API by default, with an opt-in [WorkBuddy Global Expiring First](#workbuddy-global-expiring-first-opt-in) mode.
 - **An optional quota file overlay**, which can still override individual accounts (see [Quota file](#quota-file)).
 - **Live Voice passthrough** for Codex Live/Realtime traffic, so this can be the only scheduler plugin installed.
 - **A console page** showing quota windows, configured and observed model previews, and the picks this plugin served.
@@ -15,7 +15,7 @@ Plugin ID: `expiring-first`. Requires CLIProxyAPI 8.0.12 or newer (`host.http.do
 
 ## Probes
 
-Every `probe_interval` (default `5m`) the plugin reads each credential's quota through the host's own HTTP transport (`host.http.do`), never through a provider SDK, and publishes one snapshot in memory. Picks read that snapshot; they never call a provider. The only credential write the plugin makes is the existing `host.routing.reset_cooldown` call that clears stale cooldowns.
+Every `probe_interval` (default `5m`) the plugin reads supported credentials' quota through the host's HTTP transport (`host.http.do`) and keeps the readings in memory. Picks read those readings without calling a provider. The plugin can write priority integers for supported providers and clear stale cooldowns.
 
 | Provider | Probe | Windows |
 | --- | --- | --- |
@@ -23,11 +23,18 @@ Every `probe_interval` (default `5m`) the plugin reads each credential's quota t
 | Claude | unified rate-limit headers, else usage JSON | 5-hour and weekly |
 | Codex | `wham/usage` | 5-hour and weekly (monthly on free plans) |
 | xAI | plan classification plus the OAuth weekly billing window | weekly |
-| FreeTier WorkBuddy (`workbuddyglobal`, `workbuddycn`) | billing meter credit packages | one credit window until the soonest remaining package expires or resets |
 
-`used_percent` is `100 - remaining`, `auth_id` is the CLIProxyAPI credential ID (the auth file name), and each reading carries the reset time the provider reports. FreeTier WorkBuddy remaining/total credits map onto that same used percent (for example `0 / 440` is 0% used).
+`used_percent` is `100 - remaining`, `auth_id` is the CLIProxyAPI credential ID (the auth file name), and each reading carries the reset time the provider reports.
 
-**FreeTier unused accounts.** `prefer_used` (default true) ranks WorkBuddy accounts that already have usage ahead of unused (0% used) accounts, then still uses soonest package expiry inside each group. That keeps fresh 0% accounts last so fill-first spends the packs that are already open. Set `prefer_used: false` to rank only by expiry. Claude, Antigravity and xAI are unchanged.
+## WorkBuddy Global expiry-first (opt-in)
+
+Set `workbuddy_global_expiry_first: true` in the plugin configuration to enable this feature. The default is `false`; FreeTier 2API handles its usual routing until enabled.
+
+- For single-provider FreeTier or WorkBuddy Global requests, the plugin selects an available WorkBuddy Global account with positive **Free Plan Subscription** or **Check-in Bonus Credits** remaining. It chooses the earliest future expiry among those packages. **Bonus Pack** and other packages do not qualify. Equal expiry times use host priority, then account ID, as tie-breakers.
+- The plugin requires a WorkBuddy Global `vendor` field in the credential before probing the WorkBuddy Global personal meter. A conflicting provider, realm, or domain excludes the credential. Multi-provider requests, WorkBuddy CN, Codex, Live Voice, and other vendors keep their existing routing.
+- The reading must be within `max_age` (default `30m`), and the qualifying package must still be unexpired. Failed or incomplete readings, a failed credential listing, and a full 100-entry response leave the affected accounts ineligible until a successful refresh. With no eligible account, the request returns to the host's normal scheduler chain.
+- The selection is in memory. It does not rewrite WorkBuddy credential priorities or change the shared quota and cooldown data. Existing `fill_first_pins`, `prefer_used`, and `write_priorities` do not affect this WorkBuddy selection.
+- Turning the setting off immediately clears the WorkBuddy selection data. A request already in flight may finish, but its result is discarded; turning it on again requires a fresh probe cycle.
 
 **Unused Codex weekly windows.** OpenAI does not start a Codex weekly countdown until the account sends a generation request. `prefer_unused_codex` (default true) ranks those 0% used weekly windows first, including through `write_priorities`, so the next real request starts the timer. After any usage they rejoin weekly-soonest order. If an unused window is still at 0% after `codex_window_start_after` (default `30m`) plus a random `codex_window_start_jitter` (default `10m`), the plugin sends one tiny Codex responses request through `host.http.do` (default model `gpt-6-luna`, Codex CLI User-Agent, short human-like prompt, `store: false`, non-streaming, one account per probe cycle). Disable with `codex_window_start_ping: false`.
 
@@ -234,9 +241,12 @@ plugins:
       # After each probe, write weekly-soonest order into credential priority
       # (integers, larger = higher) so CPA fill-first follows that queue.
       write_priorities: true
-      # For FreeTier WorkBuddy, rank accounts that already have usage ahead of
-      # unused (0% used) accounts. Default true.
+      # Existing FreeTier preference; does not affect WorkBuddy Global expiry-first picks.
       prefer_used: true
+      # Opt in to direct WorkBuddy Global expiry-first picks on single-provider freetier /
+      # workbuddyglobal requests. Default false: FreeTier 2API keeps that queue.
+      # Never writes WorkBuddy credentials or touches shared router quota/pins.
+      workbuddy_global_expiry_first: false
       # Rank unused Codex weekly windows (0% used) first so a real request starts
       # the OpenAI timer. Default true.
       prefer_unused_codex: true
@@ -272,7 +282,7 @@ With `pins_file`, the plugin writes the file (mode `0600`, replaced atomically) 
 ## Scope and caveats
 
 - For the providers it handles, the plugin takes precedence over `routing.strategy` and `routing.session-affinity`.
-- It leaves a request to the configured strategy when the route spans several providers, when it is a Codex pool with a websocket-enabled credential (plugins cannot see whether the client uses a websocket), or when the provider is not in `providers`.
+- It leaves a request to the configured strategy when the route spans several providers, when it is a Codex pool with a websocket-enabled credential (plugins cannot see whether the client uses a websocket), when the provider is FreeTier / WorkBuddy (unless `workbuddy_global_expiry_first` handles a single-provider WorkBuddy Global expiry pick), or when the provider is not in `providers`.
 - Readings are only as fresh as the last probe cycle (`probe_interval`). Running out is still noticed at once, through CLIProxyAPI's cooldown after a 429; a limit reset spent on an account is noticed at the next cycle.
 - After a limit reset, CLIProxyAPI would keep skipping the account until its original cooldown ends. The plugin clears such cooldowns itself; see [Stale cooldowns](#stale-cooldowns).
 - The console page and the JSON routes name credentials by CPA's credential ID. Plugin logs carry auth IDs, as before, and no tokens.

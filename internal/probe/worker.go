@@ -1,10 +1,13 @@
 // Package probe runs the in-process quota probes and keeps their latest readings in memory.
 //
-// The worker probes Antigravity, Claude, Codex, xAI and FreeTier WorkBuddy credentials through
-// the host's HTTP transport, never through the provider SDKs, and publishes one snapshot per
-// cycle. After a cycle it may send one tiny Codex responses request to start an unused weekly
-// window. Picks read the snapshot; they never call a provider. Credential JSON writes from this
-// package are the fill-first priority integers; stale cooldown clears stay in main.go.
+// The worker probes Antigravity, Claude, Codex and xAI credentials through the host's HTTP
+// transport, never through the provider SDKs, and publishes one snapshot per cycle. After a
+// cycle it may send one tiny Codex responses request to start an unused weekly window. Picks
+// read the snapshot; they never call a provider. When workbuddy_global_expiry_first is enabled,
+// positively identified WorkBuddy Global accounts are also probed into a separate in-memory
+// package-expiry snapshot used only for direct WorkBuddy Global picks, never shared router
+// quota, cooldown clears, or priority writes. Credential JSON writes from this package are the
+// fill-first priority integers; stale cooldown clears stay in main.go.
 package probe
 
 import (
@@ -18,7 +21,6 @@ import (
 	"github.com/karlorz/cpa-expiring-first/internal/probe/antigravity"
 	"github.com/karlorz/cpa-expiring-first/internal/probe/claude"
 	"github.com/karlorz/cpa-expiring-first/internal/probe/codex"
-	"github.com/karlorz/cpa-expiring-first/internal/probe/freetier"
 	"github.com/karlorz/cpa-expiring-first/internal/probe/host"
 	"github.com/karlorz/cpa-expiring-first/internal/probe/reading"
 	"github.com/karlorz/cpa-expiring-first/internal/probe/xai"
@@ -97,6 +99,11 @@ type Worker struct {
 	beforeCodexPriorityWrite  func([]host.AuthFile) bool
 	ranking                   router.Config
 	starter                   *windowStarter
+	// workbuddySnapshot holds only currently eligible WorkBuddy Global expiries and is guarded
+	// by mu. It is replaced atomically per cycle and never written into shared router quota.
+	workbuddySnapshot map[string]workBuddyGlobalEntry
+	// workbuddyGen invalidates in-flight WorkBuddy probes across reconfigures and opt-outs.
+	workbuddyGen uint64
 	// cancel stops the background loop; nil while it is not running.
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -146,6 +153,10 @@ func (w *Worker) Configure(cfg router.Config) {
 	w.probeAntigravityClaudeGPT = cfg.ProbeAntigravityClaudeGPT()
 	w.writePriorities = cfg.WritePriorities()
 	w.ranking = cfg
+	w.workbuddyGen++
+	if !cfg.WorkBuddyGlobalExpiryFirst() {
+		w.workbuddySnapshot = nil
+	}
 	w.mu.Unlock()
 }
 
@@ -240,8 +251,9 @@ func (w *Worker) Refresh(ctx context.Context, callbacks host.Callbacks) Snapshot
 	client := host.NewClient(callbacks)
 	credentials, errList := listCredentials(ctx, client)
 	if errList != nil {
-		// A failed listing says nothing about quota: keep the last readings instead of
-		// replacing them with nothing, which would send every route back to sticky order.
+		// Preserve other providers' readings, but discard WorkBuddy eligibility when its
+		// current credential identities cannot be verified.
+		w.clearWorkBuddyGlobal()
 		return w.Snapshot()
 	}
 	accounts := retainEvidence(w.Snapshot().Accounts, w.probeAll(ctx, client, credentials))
@@ -251,6 +263,7 @@ func (w *Worker) Refresh(ctx context.Context, callbacks host.Callbacks) Snapshot
 	snapshot := w.publish(Snapshot{At: time.Now().UTC(), Accounts: accounts})
 	w.applyPriorityWrites(ctx, client, snapshot)
 	w.startUnusedCodexWindows(ctx, client, credentials, snapshot)
+	w.refreshWorkBuddyGlobal(ctx, client)
 	return snapshot
 }
 
@@ -423,28 +436,7 @@ func probeCredential(ctx context.Context, client *host.Client, item credential, 
 			PlanType:   result.PlanType,
 			Error:      sanitizeError(result.Error),
 		}
-	default:
-		if freetier.IsProvider(item.provider) {
-			result := freetier.NewProber(client, fixedClock{now: now}).Probe(ctx, freetier.ProbeRequest{
-				AuthID:       item.id,
-				AuthIndex:    item.authIndex,
-				Provider:     item.provider,
-				AccessToken:  item.material.AccessToken,
-				UID:          firstNonEmpty(item.material.UID, item.material.UserID),
-				Domain:       item.material.Domain,
-				EnterpriseID: item.material.EnterpriseID,
-				DeviceToken:  item.material.DeviceToken,
-			})
-			return Account{
-				AuthID:     item.id,
-				AuthIndex:  item.authIndex,
-				Provider:   item.provider,
-				ObservedAt: now,
-				Windows:    freetier.Windows(result),
-				PlanType:   reading.PlanTypeFree,
-				Error:      sanitizeError(result.Error),
-			}
-		}
+	case "codex":
 		result := codex.NewProber(client, fixedClock{now: now}).Probe(ctx, codex.ProbeRequest{
 			AuthID:      item.id,
 			AuthIndex:   item.authIndex,
@@ -459,6 +451,15 @@ func probeCredential(ctx context.Context, client *host.Client, item credential, 
 			Windows:    codex.Windows(result),
 			PlanType:   result.PlanType,
 			Error:      sanitizeError(result.Error),
+		}
+	default:
+		// Unknown or non-global FreeTier providers never fall through to Codex or a probe URL.
+		return Account{
+			AuthID:     item.id,
+			AuthIndex:  item.authIndex,
+			Provider:   item.provider,
+			ObservedAt: now,
+			Error:      "unsupported probe provider",
 		}
 	}
 }

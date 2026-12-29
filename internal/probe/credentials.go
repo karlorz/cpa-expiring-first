@@ -20,6 +20,8 @@ type authMaterial struct {
 	OrganizationUUID string
 	UID              string
 	Domain           string
+	Vendor           string
+	Realm            string
 	EnterpriseID     string
 	DeviceToken      string
 }
@@ -44,6 +46,8 @@ func parseAuthMaterial(raw json.RawMessage) authMaterial {
 		UserID            string          `json:"user_id"`
 		UID               string          `json:"uid"`
 		Domain            string          `json:"domain"`
+		Vendor            string          `json:"vendor"`
+		Realm             string          `json:"realm"`
 		EnterpriseID      string          `json:"enterpriseId"`
 		EnterpriseIDSnake string          `json:"enterprise_id"`
 		DeviceToken       string          `json:"device_token"`
@@ -89,6 +93,8 @@ func parseAuthMaterial(raw json.RawMessage) authMaterial {
 		OrganizationUUID: firstNonEmpty(document.OrganizationUUID, document.OrgUUID, document.OrganizationID, document.OrgID, document.Organization),
 		UID:              firstNonEmpty(document.UID, nestedAccount["uid"], nestedAccount["UID"]),
 		Domain:           firstNonEmpty(document.Domain, nestedAuth["domain"]),
+		Vendor:           firstNonEmpty(document.Vendor, nestedAuth["vendor"]),
+		Realm:            firstNonEmpty(document.Realm, nestedAuth["realm"]),
 		EnterpriseID:     firstNonEmpty(document.EnterpriseID, document.EnterpriseIDSnake, nestedAccount["enterpriseId"], nestedAccount["enterprise_id"]),
 		DeviceToken:      firstNonEmpty(document.DeviceToken, document.DeviceTokenCamel),
 	}

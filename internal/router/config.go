@@ -79,6 +79,9 @@ type Config struct {
 	// preferUsed ranks FreeTier accounts that already have usage ahead of unused (0% used)
 	// accounts. Default true.
 	preferUsed bool
+	// workbuddyGlobalExpiryFirst opts in to direct WorkBuddy Global package-expiry picks on
+	// single-provider freetier / WorkBuddy Global requests. Default false.
+	workbuddyGlobalExpiryFirst bool
 	// preferUnusedCodex ranks unused Codex weekly windows (0% used) ahead of started ones so
 	// a real request starts the OpenAI timer. Default true.
 	preferUnusedCodex bool
@@ -184,6 +187,12 @@ func (c Config) PreferUsed() bool {
 	return c.preferUsed
 }
 
+// WorkBuddyGlobalExpiryFirst reports whether direct WorkBuddy Global package-expiry picks and
+// probes are enabled. Default false.
+func (c Config) WorkBuddyGlobalExpiryFirst() bool {
+	return c.workbuddyGlobalExpiryFirst
+}
+
 // PreferUnusedCodex reports whether unused Codex weekly windows rank before started ones.
 func (c Config) PreferUnusedCodex() bool {
 	return c.preferUnusedCodex
@@ -240,8 +249,8 @@ func (c Config) WithFillFirstPins(pins []FillFirstPin) Config {
 	return c
 }
 
-// ExcludeFromScheduler reports FreeTier / WorkBuddy host providers this plugin must not Pick,
-// probe, or write fill-first integers for. FreeTier 2API owns that queue.
+// ExcludeFromScheduler keeps FreeTier / WorkBuddy outside the shared scheduler and priority
+// writes. The separate opt-in WorkBuddy Global selector is handled by the probe worker.
 func ExcludeFromScheduler(provider string) bool {
 	p := normalizeProvider(provider)
 	switch p {
@@ -277,30 +286,31 @@ func (c Config) Providers() []string {
 }
 
 type rawConfig struct {
-	Providers                 []string       `yaml:"providers"`
-	SwitchAfter               string         `yaml:"switch_after"`
-	PinsFile                  string         `yaml:"pins_file"`
-	QuotaFile                 string         `yaml:"quota_file"`
-	MaxAge                    string         `yaml:"max_age"`
-	ReservePercent            *float64       `yaml:"reserve_percent"`
-	ClearCooldowns            *bool          `yaml:"clear_stale_cooldowns"`
-	ProbeInterval             string         `yaml:"probe_interval"`
-	LiveAuthIDs               []string       `yaml:"live_auth_ids"`
-	LiveOAuthIDs              []string       `yaml:"live_oauth_ids"`
-	LiveStateFile             string         `yaml:"live_state_file"`
-	LiveAccessLog             string         `yaml:"live_access_log"`
-	FailClosed                *bool          `yaml:"fail_closed"`
-	PreviewModels             []PreviewModel `yaml:"preview_models"`
-	ProbeAntigravityClaudeGPT *bool          `yaml:"probe_antigravity_claude_gpt"`
-	WritePriorities           *bool          `yaml:"write_priorities"`
-	PreferUsed                *bool          `yaml:"prefer_used"`
-	PreferUnusedCodex         *bool          `yaml:"prefer_unused_codex"`
-	CodexWindowStartPing      *bool          `yaml:"codex_window_start_ping"`
-	CodexWindowStartAfter     string         `yaml:"codex_window_start_after"`
-	CodexWindowStartJitter    string         `yaml:"codex_window_start_jitter"`
-	CodexWindowStartModel     string         `yaml:"codex_window_start_model"`
-	FillFirstPins             []FillFirstPin `yaml:"fill_first_pins"`
-	FillFirstPinsFile         string         `yaml:"fill_first_pins_file"`
+	Providers                  []string       `yaml:"providers"`
+	SwitchAfter                string         `yaml:"switch_after"`
+	PinsFile                   string         `yaml:"pins_file"`
+	QuotaFile                  string         `yaml:"quota_file"`
+	MaxAge                     string         `yaml:"max_age"`
+	ReservePercent             *float64       `yaml:"reserve_percent"`
+	ClearCooldowns             *bool          `yaml:"clear_stale_cooldowns"`
+	ProbeInterval              string         `yaml:"probe_interval"`
+	LiveAuthIDs                []string       `yaml:"live_auth_ids"`
+	LiveOAuthIDs               []string       `yaml:"live_oauth_ids"`
+	LiveStateFile              string         `yaml:"live_state_file"`
+	LiveAccessLog              string         `yaml:"live_access_log"`
+	FailClosed                 *bool          `yaml:"fail_closed"`
+	PreviewModels              []PreviewModel `yaml:"preview_models"`
+	ProbeAntigravityClaudeGPT  *bool          `yaml:"probe_antigravity_claude_gpt"`
+	WritePriorities            *bool          `yaml:"write_priorities"`
+	PreferUsed                 *bool          `yaml:"prefer_used"`
+	WorkBuddyGlobalExpiryFirst *bool          `yaml:"workbuddy_global_expiry_first"`
+	PreferUnusedCodex          *bool          `yaml:"prefer_unused_codex"`
+	CodexWindowStartPing       *bool          `yaml:"codex_window_start_ping"`
+	CodexWindowStartAfter      string         `yaml:"codex_window_start_after"`
+	CodexWindowStartJitter     string         `yaml:"codex_window_start_jitter"`
+	CodexWindowStartModel      string         `yaml:"codex_window_start_model"`
+	FillFirstPins              []FillFirstPin `yaml:"fill_first_pins"`
+	FillFirstPinsFile          string         `yaml:"fill_first_pins_file"`
 }
 
 // ParseConfig decodes the plugins.configs.expiring-first YAML block. Unknown keys such as
@@ -361,6 +371,9 @@ func ParseConfig(raw []byte) (Config, error) {
 	}
 	if parsed.PreferUsed != nil {
 		cfg.preferUsed = *parsed.PreferUsed
+	}
+	if parsed.WorkBuddyGlobalExpiryFirst != nil {
+		cfg.workbuddyGlobalExpiryFirst = *parsed.WorkBuddyGlobalExpiryFirst
 	}
 	if parsed.PreferUnusedCodex != nil {
 		cfg.preferUnusedCodex = *parsed.PreferUnusedCodex

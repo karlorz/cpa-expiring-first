@@ -28,6 +28,13 @@ jobs:
         run: go vet ./...
       - name: Test
         run: go test -race ./...
+      - name: WorkBuddy Global ABI smoke
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=1 go build -buildmode=c-shared \
+            -o "$RUNNER_TEMP/expiring-first-workbuddy.so" .
+          python3 tests/workbuddy_abi_smoke.py "$RUNNER_TEMP/expiring-first-workbuddy.so"
 
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}

@@ -504,6 +504,12 @@ func pick(raw []byte) ([]byte, error) {
 		}
 		return okEnvelope(pluginapi.SchedulerPickResponse{})
 	}
+	// Opt-in WorkBuddy Global package-expiry ranking runs ahead of scheduler.Pick on its own
+	// in-memory snapshot so it never touches shared quota pins. Unhandled WorkBuddy requests
+	// still fall through to scheduler.Pick (unhandled for freetier / WorkBuddy) and the host.
+	if authID, okPick := probeWorker.PickWorkBuddyGlobal(req); okPick {
+		return okEnvelope(pluginapi.SchedulerPickResponse{AuthID: authID, Handled: true})
+	}
 	resp, moved := scheduler.Pick(req, now)
 	if moved != nil {
 		logSwitch(*moved)
@@ -784,7 +790,8 @@ func configFields() []pluginapi.ConfigField {
 		{Name: "preview_models", Type: pluginapi.ConfigFieldTypeArray, Description: "Pinned preview routes as {provider, model} objects. Default empty: observed scheduler picks only."},
 		{Name: "probe_antigravity_claude_gpt", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Probe Antigravity Claude/GPT/OpenAI quota. Default false: Gemini only."},
 		{Name: "write_priorities", Type: pluginapi.ConfigFieldTypeBoolean, Description: "After each probe, write weekly-soonest order into credential priority integers (larger = higher) so CPA fill-first follows that queue. Default true."},
-		{Name: "prefer_used", Type: pluginapi.ConfigFieldTypeBoolean, Description: "For FreeTier WorkBuddy accounts, rank credentials that already have usage ahead of unused (0% used) ones, so fresh accounts stay last. Default true."},
+		{Name: "prefer_used", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Existing FreeTier preference; does not affect WorkBuddy Global expiry-first picks. Default true."},
+		{Name: "workbuddy_global_expiry_first", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Opt in to direct scheduler picks for single-provider freetier / WorkBuddy Global queues by earliest future expiry of remaining Free Plan Subscription or Check-in Bonus Credits. Default false: FreeTier 2API keeps the queue. Never writes WorkBuddy priorities or shared quota."},
 		{Name: "prefer_unused_codex", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Rank unused Codex weekly windows (0% used) first so a real request starts the OpenAI timer. Default true."},
 		{Name: "codex_window_start_ping", Type: pluginapi.ConfigFieldTypeBoolean, Description: "Send one tiny jittered Codex responses request when an unused weekly window is still at 0% used after the wait. Default true."},
 		{Name: "codex_window_start_after", Type: pluginapi.ConfigFieldTypeString, Description: "How long an unused Codex weekly window may sit at 0% used before the safety request. Default 30m."},

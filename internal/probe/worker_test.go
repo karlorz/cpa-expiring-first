@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -331,12 +332,18 @@ func TestRefreshFailureRetainsEvidenceInPublishedMemory(t *testing.T) {
 }
 
 func TestRefreshSkipsFreetierWorkBuddy(t *testing.T) {
+	var httpCalls atomic.Int32
 	fake := &fakeHost{
-		files: []host.AuthFile{{ID: "workbuddyglobal-a.json", AuthIndex: "idx-wb", Provider: "workbuddyglobal"}},
+		files: []host.AuthFile{
+			{ID: "workbuddyglobal-a.json", AuthIndex: "idx-wb", Provider: "workbuddyglobal"},
+			{ID: "ft-b.json", AuthIndex: "idx-ft", Provider: "freetier"},
+		},
 		auth: map[string]json.RawMessage{
-			"idx-wb": json.RawMessage(`{"auth":{"accessToken":"tok","domain":"www.workbuddy.ai"},"account":{"uid":"u-1"}}`),
+			"idx-wb": json.RawMessage(`{"vendor":"workbuddyglobal","auth":{"accessToken":"tok","domain":"www.workbuddy.ai"},"account":{"uid":"u-1"}}`),
+			"idx-ft": json.RawMessage(`{"vendor":"workbuddyglobal","access_token":"tok2","domain":"www.workbuddy.ai"}`),
 		},
 		httpDo: func(req host.HTTPRequest) (host.HTTPResponse, error) {
+			httpCalls.Add(1)
 			if !strings.Contains(req.URL, "get-user-resource") {
 				return host.HTTPResponse{}, errors.New("unexpected url")
 			}
@@ -344,12 +351,23 @@ func TestRefreshSkipsFreetierWorkBuddy(t *testing.T) {
 		},
 	}
 	memory := router.NewMemoryQuota()
-	snapshot := NewWorker(memory).Refresh(context.Background(), fake)
+	worker := NewWorker(memory)
+	worker.Configure(router.DefaultConfig())
+	snapshot := worker.Refresh(context.Background(), fake)
 	if len(snapshot.Accounts) != 0 {
 		t.Fatalf("FreeTier WorkBuddy must not be probed = %+v", snapshot.Accounts)
 	}
 	if _, okAccount := memory.Load()["workbuddyglobal-a.json"]; okAccount {
 		t.Fatal("WorkBuddy quota must not be published")
+	}
+	if httpCalls.Load() != 0 {
+		t.Fatalf("default-off feature made %d HTTP requests, want 0", httpCalls.Load())
+	}
+	if id, okPick := worker.PickWorkBuddyGlobal(pluginapi.SchedulerPickRequest{
+		Provider: "freetier", Providers: []string{"freetier"},
+		Candidates: []pluginapi.SchedulerAuthCandidate{{ID: "workbuddyglobal-a.json", Provider: "freetier"}},
+	}); okPick || id != "" {
+		t.Fatalf("default-off pick = %q %v, want unhandled", id, okPick)
 	}
 }
 

@@ -1,3 +1,10 @@
+## v0.3.36
+
+- Add opt-in `workbuddy_global_expiry_first` (default `false`, registered as a boolean Plugins field). When enabled, single-provider requests on `freetier` or canonical `workbuddyglobal` routes pick from host-supplied candidates by earliest future expiry of positive-remaining `Free Plan Subscription` or `Check-in Bonus Credits` packages (case-insensitive trimmed exact names; `Bonus Pack` ignored), then host priority descending and stable auth ID. `write_priorities`, `prefer_used`, `fill_first_pins`, Codex, Live Voice, and other providers are unchanged.
+- Discovery requires a WorkBuddy Global `vendor` in credential JSON and rejects conflicting provider, realm, or domain fields. Probes use the WorkBuddy Global personal meter, with a 404-only `/v2` fallback.
+- Fail closed on stale (`max_age`), zero/missing/past-expiry credits, errors, malformed bodies (empty `{}`, missing/null `Response.Data.Accounts`), and pages of 100+ entries. Successful empty `Accounts: []` is a valid noneligible observation; HTTP/parse failures remove prior eligibility immediately rather than retaining it.
+- WorkBuddy observations stay in a separate in-memory snapshot; the feature does not write WorkBuddy credential priorities or shared quota. Opt-out disables picks immediately and discards in-flight results.
+
 ## v0.3.35
 
 - Separate auto Live Voice order from text priorities when no explicit Live allowlist is configured. Initialize a durable hashed-identity-only order before any Codex priority write, keep the sequence stable across text writes and plugin reload, and append new credentials. Explicit allowlists and existing Live eligibility, failover and limit rules remain authoritative.
