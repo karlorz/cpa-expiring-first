@@ -269,7 +269,10 @@ func TestParseGlobalPackagesBodyKeepsCycleRankingAndCapacityDisplay(t *testing.T
 		t.Fatalf("FPS ranking = %+v, want CycleCapacity 0/25", pkgs[0])
 	}
 	if pkgs[0].CapacityRemain != 79 || pkgs[0].CapacityTotal != 100 || !pkgs[0].CapacityPresent {
-		t.Fatalf("FPS display = %+v, want Capacity 79/100", pkgs[0])
+		t.Fatalf("FPS Capacity meter = %+v, want Capacity 79/100", pkgs[0])
+	}
+	if !pkgs[0].DisplayPresent || pkgs[0].DisplayRemain != 0 || pkgs[0].DisplayTotal != 25 {
+		t.Fatalf("FPS Remaining display = %+v, want Cycle 0/25 present", pkgs[0])
 	}
 	if pkgs[1].Remain != 0 || pkgs[1].Total != 25 || pkgs[1].CapacityRemain != 45 || pkgs[1].CapacityTotal != 425 {
 		t.Fatalf("Check-in = %+v, want ranking 0/25 display 45/425", pkgs[1])
@@ -331,9 +334,91 @@ func TestParseGlobalPackagesBodyCycleCapacityOnlyIsNotSupplied(t *testing.T) {
 		t.Fatalf("CycleCapacity-only FPS ranking = %+v, want 0/25", pkgs[0])
 	}
 	if pkgs[0].CapacityPresent || pkgs[0].CapacityRemain != 0 || pkgs[0].CapacityTotal != 0 {
-		t.Fatalf("CycleCapacity-only FPS display = %+v, want CapacityPresent=false", pkgs[0])
+		t.Fatalf("CycleCapacity-only FPS Capacity meter = %+v, want CapacityPresent=false", pkgs[0])
+	}
+	if !pkgs[0].DisplayPresent || pkgs[0].DisplayRemain != 0 || pkgs[0].DisplayTotal != 25 {
+		t.Fatalf("CycleCapacity-only FPS Remaining display = %+v, want 0/25 present", pkgs[0])
 	}
 	if pkgs[1].CapacityPresent || pkgs[1].CapacityRemain != 0 || pkgs[1].CapacityTotal != 0 {
-		t.Fatalf("CycleCapacity-only Bonus Pack = %+v, want CapacityPresent=false", pkgs[1])
+		t.Fatalf("CycleCapacity-only Bonus Pack Capacity meter = %+v, want CapacityPresent=false", pkgs[1])
+	}
+	if !pkgs[1].DisplayPresent || pkgs[1].DisplayRemain != 0 || pkgs[1].DisplayTotal != 30 {
+		t.Fatalf("CycleCapacity-only Bonus Pack Remaining display = %+v, want 0/30 present", pkgs[1])
+	}
+}
+
+func TestParseGlobalPackagesBodyDisplayPresenceReproAAndB(t *testing.T) {
+	sizeOnly := expiryTestBody(t, []map[string]any{
+		{"PackageName": "Bonus Pack", "CapacitySize": 100},
+	})
+	pkgs, errParse := parseGlobalPackagesBody(sizeOnly)
+	if errParse != nil || len(pkgs) != 1 {
+		t.Fatalf("Repro A size-only: pkgs=%v err=%v", pkgs, errParse)
+	}
+	if pkgs[0].DisplayPresent || pkgs[0].DisplayRemain != 0 || pkgs[0].DisplayTotal != 0 {
+		t.Fatalf("Repro A CapacitySize-only = %+v, want Remaining Not supplied not 0/100", pkgs[0])
+	}
+	if pkgs[0].Remain != 0 || pkgs[0].Total != 100 {
+		t.Fatalf("Repro A ranking = %+v, want packageRemainUsed 0/100", pkgs[0])
+	}
+
+	nullRemain := []byte(`{"code":0,"data":{"Response":{"Data":{"Accounts":[{"PackageName":"Bonus Pack","CapacitySize":100,"CapacityRemain":null}]}}}}`)
+	pkgs, errParse = parseGlobalPackagesBody(nullRemain)
+	if errParse != nil || len(pkgs) != 1 || pkgs[0].DisplayPresent {
+		t.Fatalf("Repro A null CapacityRemain = %+v err=%v, want Remaining Not supplied", pkgs, errParse)
+	}
+
+	cycleSizeOnly := expiryTestBody(t, []map[string]any{
+		{"PackageName": "Free Plan Subscription", "CycleCapacitySize": 25},
+	})
+	pkgs, errParse = parseGlobalPackagesBody(cycleSizeOnly)
+	if errParse != nil || len(pkgs) != 1 {
+		t.Fatalf("Repro B: pkgs=%v err=%v", pkgs, errParse)
+	}
+	if pkgs[0].DisplayPresent || pkgs[0].DisplayRemain != 0 || pkgs[0].DisplayTotal != 0 {
+		t.Fatalf("Repro B omitted CycleCapacityRemain = %+v, want Remaining Not supplied not 0/25", pkgs[0])
+	}
+	if pkgs[0].Remain != 0 || pkgs[0].Total != 25 {
+		t.Fatalf("Repro B ranking = %+v, want packageRemainUsed 0/25", pkgs[0])
+	}
+
+	explicitCapZero := expiryTestBody(t, []map[string]any{
+		{"PackageName": "Free Plan Subscription", "CapacitySize": 100, "CapacityRemain": 0},
+	})
+	pkgs, errParse = parseGlobalPackagesBody(explicitCapZero)
+	if errParse != nil || len(pkgs) != 1 || !pkgs[0].DisplayPresent || pkgs[0].DisplayRemain != 0 || pkgs[0].DisplayTotal != 100 {
+		t.Fatalf("explicit Capacity 0/100 = %+v err=%v, want Remaining present 0/100", pkgs, errParse)
+	}
+
+	explicitCycleZero := expiryTestBody(t, []map[string]any{
+		{"PackageName": "Free Plan Subscription", "CycleCapacitySize": 25, "CycleCapacityRemain": 0},
+	})
+	pkgs, errParse = parseGlobalPackagesBody(explicitCycleZero)
+	if errParse != nil || len(pkgs) != 1 {
+		t.Fatalf("explicit Cycle 0/25: pkgs=%v err=%v", pkgs, errParse)
+	}
+	if !pkgs[0].DisplayPresent || pkgs[0].DisplayRemain != 0 || pkgs[0].DisplayTotal != 25 {
+		t.Fatalf("explicit Cycle 0/25 display = %+v, want Remaining present 0/25", pkgs[0])
+	}
+	if pkgs[0].Remain != 0 || pkgs[0].Total != 25 {
+		t.Fatalf("explicit Cycle 0/25 ranking = %+v, want 0/25 exhausted", pkgs[0])
+	}
+
+	mixed := expiryTestBody(t, []map[string]any{
+		{"PackageName": "Check-in Bonus Credits", "CycleCapacitySize": 400, "CycleCapacityRemain": 40, "CycleEndTime": "2027-01-05 12:00:00"},
+		{"PackageName": "Check-in Bonus Credits", "CycleCapacitySize": 25},
+	})
+	pkgs, errParse = parseGlobalPackagesBody(mixed)
+	if errParse != nil || len(pkgs) != 2 {
+		t.Fatalf("mixed Check-in: pkgs=%v err=%v", pkgs, errParse)
+	}
+	if !pkgs[0].DisplayPresent || pkgs[0].DisplayRemain != 40 || pkgs[0].DisplayTotal != 400 {
+		t.Fatalf("complete Check-in display = %+v, want 40/400 present", pkgs[0])
+	}
+	if pkgs[1].DisplayPresent {
+		t.Fatalf("incomplete Check-in display = %+v, want not present", pkgs[1])
+	}
+	if pkgs[0].Remain != 40 || pkgs[0].Total != 400 || pkgs[1].Remain != 0 || pkgs[1].Total != 25 {
+		t.Fatalf("mixed ranking = %+v, want 40/400 and 0/25", pkgs)
 	}
 }

@@ -386,11 +386,13 @@ type WorkBuddyAccountView struct {
 	State             string                 `json:"state"`
 }
 
-// WorkBuddyPackageView is one Remaining-column bar. Remain/Total are OAuth
-// 资源包明细 Capacity remain/size. Present is false when that meter was not
-// supplied; missing is distinct from a verified empty remain of 0. Bonus Pack
-// is display-only and never a ranking target. The ranking package is still
-// remain / remaining_percent on WorkBuddyAccountView.
+// WorkBuddyPackageView is one Remaining-column bar. Remain/Total are the SUM of
+// display remain/total for that name in this observation (Cycle pair when both
+// cycle fields are explicit JSON numbers, else Capacity pair). Present is false
+// when the name is missing, any same-name row is incomplete, or none are
+// display-present; missing is distinct from a verified empty remain of 0.
+// Bonus Pack is display-only and never a ranking target. The ranking package is
+// still remain / remaining_percent on WorkBuddyAccountView.
 type WorkBuddyPackageView struct {
 	Name         string     `json:"name"`
 	Remain       float64    `json:"remain"`
@@ -820,13 +822,13 @@ func workBuddyPackageViews(obs probe.WorkBuddyObservation) []WorkBuddyPackageVie
 	for _, pkg := range packages {
 		view := WorkBuddyPackageView{
 			Name:        pkg.Name,
-			Remain:      pkg.CapacityRemain,
-			Total:       pkg.CapacityTotal,
+			Remain:      pkg.Remain,
+			Total:       pkg.Total,
 			Present:     pkg.CapacityPresent,
 			DisplayOnly: workBuddyPackageDisplayOnly(pkg.Name),
 		}
 		if pkg.CapacityPresent {
-			view.RemainingPct = probe.WorkBuddyRemainingPercent(pkg.CapacityRemain, pkg.CapacityTotal)
+			view.RemainingPct = probe.WorkBuddyRemainingPercent(pkg.Remain, pkg.Total)
 		}
 		if !pkg.ExpiresAt.IsZero() {
 			expiresAt := pkg.ExpiresAt.UTC()

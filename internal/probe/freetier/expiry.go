@@ -17,9 +17,12 @@ const maxPersonalPackagePageSize = 100
 
 // PackageCredit is one personal credit package observed on WorkBuddy Global. ExpiresAt is zero
 // when the package expiry is missing or unparseable. Remain/Total are packageRemainUsed ranking
-// inputs (CycleCapacity when CycleCapacitySize > 0, else Capacity). CapacityRemain,
-// CapacityTotal, and CapacityPresent are OAuth 资源包明细 display meters and are never ranking
-// inputs. Total is the ranking package size when the meter reported one; zero means the ranking
+// inputs (CycleCapacity when CycleCapacitySize > 0, else Capacity); missing cycle remain/size
+// still decode as 0 on that ranking path. DisplayRemain, DisplayTotal, and DisplayPresent are
+// Remaining-bar meters and are never ranking inputs: present only when the selected pair is
+// both explicit JSON numbers (CycleCapacity remain/size, else Capacity remain/size).
+// CapacityRemain, CapacityTotal, and CapacityPresent stay the Capacity-only meter.
+// Total is the ranking package size when the meter reported one; zero means the ranking
 // remaining percent cannot be computed.
 type PackageCredit struct {
 	Name            string
@@ -29,6 +32,9 @@ type PackageCredit struct {
 	CapacityRemain  float64
 	CapacityTotal   float64
 	CapacityPresent bool
+	DisplayRemain   float64
+	DisplayTotal    float64
+	DisplayPresent  bool
 }
 
 // GlobalPersonalPackages reads personal credit packages for a WorkBuddy Global credential from
@@ -160,11 +166,13 @@ func parseGlobalPackagesBody(raw []byte) ([]PackageCredit, error) {
 		if errAccount := json.Unmarshal(accountRaw, &account); errAccount != nil || strings.TrimSpace(account.PackageName) == "" {
 			return nil, fmt.Errorf("invalid meter account")
 		}
-		if account.CycleCapacitySize > 0 && account.CycleCapacityUsed > account.CycleCapacitySize {
+		cycleSize := int64OrZero(account.CycleCapacitySize)
+		if cycleSize > 0 && account.CycleCapacityUsed > cycleSize {
 			return nil, fmt.Errorf("invalid meter capacity")
 		}
 		remain, _, size := packageRemainUsed(account)
 		capRemain, capSize, capPresent := packageCapacityRemainSize(account)
+		dispRemain, dispSize, dispPresent := packageDisplayRemainSize(account)
 		var expiresAt time.Time
 		if expSec := personalPackageExpiryUnix(account.CycleEndTime); expSec > 0 {
 			expiresAt = time.Unix(expSec, 0).UTC()
@@ -177,6 +185,9 @@ func parseGlobalPackagesBody(raw []byte) ([]PackageCredit, error) {
 			CapacityRemain:  float64(capRemain),
 			CapacityTotal:   float64(capSize),
 			CapacityPresent: capPresent,
+			DisplayRemain:   float64(dispRemain),
+			DisplayTotal:    float64(dispSize),
+			DisplayPresent:  dispPresent,
 		})
 	}
 	return out, nil
@@ -196,20 +207,35 @@ func rawJSONObject(raw []byte) (map[string]json.RawMessage, error) {
 
 // packageCapacityRemainSize reads OAuth 资源包明细 Capacity remain/size. Present only when
 // both CapacitySize and CapacityRemain were explicit JSON numbers. Missing or null on
-// either field is not supplied. CycleCapacity is never Remaining.
+// either field is not supplied. CycleCapacity is never this Capacity-only meter.
 func packageCapacityRemainSize(account billingResourceAccount) (remain, size int64, present bool) {
 	if account.CapacitySize == nil || account.CapacityRemain == nil {
 		return 0, 0, false
 	}
-	size = *account.CapacitySize
-	remain = *account.CapacityRemain
+	remain, size = clampRemainSize(*account.CapacityRemain, *account.CapacitySize)
+	return remain, size, true
+}
+
+// packageDisplayRemainSize is the Remaining-bar pair for one Accounts[] row. Present only
+// when the selected pair is both explicit JSON numbers: CycleCapacity remain/size if both
+// are set, otherwise Capacity remain/size. A missing or null field on the selected pair
+// does not contribute. Ranking packageRemainUsed still treats missing cycle remain/size as 0.
+func packageDisplayRemainSize(account billingResourceAccount) (remain, size int64, present bool) {
+	if account.CycleCapacitySize != nil && account.CycleCapacityRemain != nil {
+		remain, size = clampRemainSize(*account.CycleCapacityRemain, *account.CycleCapacitySize)
+		return remain, size, true
+	}
+	return packageCapacityRemainSize(account)
+}
+
+func clampRemainSize(remain, size int64) (int64, int64) {
 	if remain < 0 {
 		remain = 0
 	}
 	if remain > size {
 		remain = size
 	}
-	return remain, size, true
+	return remain, size
 }
 
 func personalPackageExpiryUnix(raw string) int64 {

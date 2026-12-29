@@ -85,8 +85,8 @@ type billingResourceAccount struct {
 	CapacitySize        *int64 `json:"CapacitySize"`
 	CapacityRemain      *int64 `json:"CapacityRemain"`
 	CapacityUsed        int64  `json:"CapacityUsed"`
-	CycleCapacitySize   int64  `json:"CycleCapacitySize"`
-	CycleCapacityRemain int64  `json:"CycleCapacityRemain"`
+	CycleCapacitySize   *int64 `json:"CycleCapacitySize"`
+	CycleCapacityRemain *int64 `json:"CycleCapacityRemain"`
 	CycleCapacityUsed   int64  `json:"CycleCapacityUsed"`
 }
 
@@ -162,9 +162,10 @@ func parseBalance(payload billingResourceResponse) balance {
 }
 
 func packageRemainUsed(account billingResourceAccount) (remain, used, size int64) {
-	if account.CycleCapacitySize > 0 {
-		remain = account.CycleCapacityRemain
-		size = account.CycleCapacitySize
+	cycleSize := int64OrZero(account.CycleCapacitySize)
+	if cycleSize > 0 {
+		remain = int64OrZero(account.CycleCapacityRemain)
+		size = cycleSize
 		if remain < 0 {
 			remain = 0
 		}
