@@ -358,6 +358,8 @@ type WorkBuddyGlobalView struct {
 	Eligible        int                    `json:"eligible"`
 	Observed        int                    `json:"observed"`
 	Exhausted       int                    `json:"exhausted"`
+	Stale           int                    `json:"stale"`
+	Errors          int                    `json:"errors"`
 	PackageName     string                 `json:"package_name,omitempty"`
 	PackageFull     string                 `json:"package_full,omitempty"`
 	WritePriorities bool                   `json:"write_priorities"`
@@ -384,6 +386,9 @@ type WorkBuddyAccountView struct {
 	Eligible          bool                   `json:"eligible"`
 	Next              bool                   `json:"next_pick"`
 	State             string                 `json:"state"`
+	Stale             bool                   `json:"stale"`
+	StaleReason       string                 `json:"stale_reason,omitempty"`
+	FetchError        string                 `json:"fetch_error,omitempty"`
 }
 
 // WorkBuddyPackageView is one Remaining-column bar. Remain/Total are the SUM of
@@ -760,35 +765,28 @@ func (h *Handler) workBuddyGlobalView() WorkBuddyGlobalView {
 		return WorkBuddyGlobalView{}
 	}
 	now := h.now().UTC()
-	ranked := probe.RankWorkBuddyObservations(h.sources.WorkBuddyObservations(), now, cfg.MaxAge(), cfg.PreferUsed())
-	accounts := make([]WorkBuddyAccountView, 0, len(ranked))
+	catalog := h.sources.WorkBuddyObservations()
+	var live, staleRows, errorRows []probe.WorkBuddyObservation
+	for _, observation := range catalog {
+		switch {
+		case strings.TrimSpace(observation.FetchError) != "" && !observation.Stale:
+			errorRows = append(errorRows, observation)
+		case observation.Stale:
+			staleRows = append(staleRows, observation)
+		default:
+			live = append(live, observation)
+		}
+	}
+	ranked := probe.RankWorkBuddyObservations(live, now, cfg.MaxAge(), cfg.PreferUsed())
+	accounts := make([]WorkBuddyAccountView, 0, len(catalog))
 	for _, row := range ranked {
-		obs := row.Observation
-		view := WorkBuddyAccountView{
-			FillFirst:         row.FillFirst,
-			FillFirstAssigned: row.FillFirstAssigned,
-			FillFirstOrder:    row.FillFirstOrder,
-			AuthID:            obs.AuthID,
-			Label:             redactCredentialID(obs.AuthID),
-			ShortLabel:        workBuddyShortLabel(obs.AuthID),
-			Package:           strings.TrimSpace(obs.PackageName),
-			Remain:            obs.Remain,
-			Total:             obs.Total,
-			RemainingPct:      obs.RemainingPercent(),
-			Packages:          workBuddyPackageViews(obs),
-			Eligible:          row.Eligible,
-		}
-		if !obs.ExpiresAt.IsZero() {
-			expiresAt := obs.ExpiresAt.UTC()
-			view.ExpiresAt = &expiresAt
-			view.ExpiresIn = ageString(now, expiresAt)
-		}
-		if view.Eligible {
-			view.State = "eligible"
-		} else {
-			view.State = "exhausted"
-		}
-		accounts = append(accounts, view)
+		accounts = append(accounts, workBuddyAccountView(row.Observation, now, row, "live"))
+	}
+	for _, observation := range staleRows {
+		accounts = append(accounts, workBuddyAccountView(observation, now, probe.WorkBuddyRankedAccount{}, "stale"))
+	}
+	for _, observation := range errorRows {
+		accounts = append(accounts, workBuddyAccountView(observation, now, probe.WorkBuddyRankedAccount{}, "error"))
 	}
 	eligible := 0
 	var next *WorkBuddyAccountView
@@ -807,14 +805,66 @@ func (h *Handler) workBuddyGlobalView() WorkBuddyGlobalView {
 		Enabled:         true,
 		WritePriorities: cfg.WritePriorities(),
 		Eligible:        eligible,
-		Observed:        len(accounts),
-		Exhausted:       len(accounts) - eligible,
+		Observed:        len(catalog),
+		Exhausted:       len(live) - eligible,
+		Stale:           len(staleRows),
+		Errors:          len(errorRows),
 		Accounts:        accounts,
 		NextPick:        next,
 	}
 	if next != nil {
 		view.PackageFull = next.Package
 		view.PackageName = workBuddyPackageShort(next.Package)
+	}
+	return view
+}
+
+func workBuddyAccountView(obs probe.WorkBuddyObservation, now time.Time, row probe.WorkBuddyRankedAccount, kind string) WorkBuddyAccountView {
+	view := WorkBuddyAccountView{
+		FillFirst:         row.FillFirst,
+		FillFirstAssigned: row.FillFirstAssigned,
+		FillFirstOrder:    row.FillFirstOrder,
+		AuthID:            obs.AuthID,
+		Label:             redactCredentialID(obs.AuthID),
+		ShortLabel:        workBuddyShortLabel(obs.AuthID),
+		Package:           strings.TrimSpace(obs.PackageName),
+		Remain:            obs.Remain,
+		Total:             obs.Total,
+		RemainingPct:      obs.RemainingPercent(),
+		Packages:          workBuddyPackageViews(obs),
+		Eligible:          row.Eligible,
+		Stale:             obs.Stale,
+		StaleReason:       strings.TrimSpace(obs.StaleReason),
+		FetchError:        strings.TrimSpace(obs.FetchError),
+	}
+	if !obs.ExpiresAt.IsZero() {
+		expiresAt := obs.ExpiresAt.UTC()
+		view.ExpiresAt = &expiresAt
+		view.ExpiresIn = ageString(now, expiresAt)
+	}
+	switch kind {
+	case "stale":
+		view.Eligible = false
+		view.FillFirstAssigned = false
+		view.FillFirst = 0
+		view.FillFirstOrder = 0
+		view.State = "stale"
+		view.Stale = true
+	case "error":
+		view.Eligible = false
+		view.FillFirstAssigned = false
+		view.FillFirst = 0
+		view.FillFirstOrder = 0
+		view.State = "error"
+		view.Remain = 0
+		view.Total = 0
+		view.RemainingPct = 0
+	default:
+		if view.Eligible {
+			view.State = "eligible"
+		} else {
+			view.State = "exhausted"
+		}
 	}
 	return view
 }

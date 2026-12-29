@@ -196,6 +196,15 @@ func wbCredentialFile(id, provider string, doc map[string]any) (host.AuthFile, j
 	return host.AuthFile{ID: id, Name: id, AuthIndex: "idx-" + id, Provider: provider, Type: provider}, raw
 }
 
+func wbObsByID(t *testing.T, worker *Worker) map[string]WorkBuddyObservation {
+	t.Helper()
+	byID := map[string]WorkBuddyObservation{}
+	for _, row := range worker.WorkBuddyObservations() {
+		byID[row.AuthID] = row
+	}
+	return byID
+}
+
 func TestWorkBuddyVendorIdentityAndSafeEndpointRouting(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	end := now.Add(48 * time.Hour)
@@ -1330,13 +1339,26 @@ func TestWorkBuddyStaleEmptyErrorAndListingFailureSemantics(t *testing.T) {
 	if _, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{{ID: "wbb.json", Provider: "freetier"}}); !ok {
 		t.Fatal("unrelated account success must stay eligible")
 	}
+	byID := wbObsByID(t, worker)
+	if !byID["wba.json"].Stale || byID["wba.json"].Remain != 10 {
+		t.Fatalf("HTTP failure catalog = %+v, want stale overlay with last remain", byID["wba.json"])
+	}
 
-	// A failed listing leaves current identities unknown, so old eligibility is discarded.
+	// A failed listing keeps last catalog and pick snapshot; picks stay fail-closed via max_age.
 	fake.setListErr(errors.New("host list down"))
 	worker.Refresh(context.Background(), fake)
 	fake.setListErr(nil)
-	if got, ok := worker.PickWorkBuddyGlobalExpiry(cands); ok || got != "" {
-		t.Fatalf("failed listing must clear WorkBuddy eligibility: %q %v", got, ok)
+	if _, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{{ID: "wbb.json", Provider: "freetier"}}); !ok {
+		t.Fatal("failed listing must keep last pick snapshot until max_age")
+	}
+	obs := worker.WorkBuddyObservations()
+	if len(obs) != 2 {
+		t.Fatalf("catalog after list error = %+v, want 2", obs)
+	}
+	for _, row := range obs {
+		if !row.Stale || !strings.Contains(row.FetchError, "host list down") {
+			t.Fatalf("list error row = %+v, want stale overlay", row)
+		}
 	}
 }
 
@@ -1535,12 +1557,16 @@ func TestWorkBuddyFlagToggleInFlightPreventsProbesAndPublish(t *testing.T) {
 		worker.mu.Lock()
 		leftover := len(worker.workbuddySnapshot)
 		leftoverObs := len(worker.workbuddyObservations)
+		leftoverLast := len(worker.workbuddyLastSuccess)
 		worker.mu.Unlock()
 		if leftover != 0 {
 			t.Fatalf("workbuddySnapshot has %d entries after opt-out", leftover)
 		}
 		if leftoverObs != 0 {
 			t.Fatalf("workbuddyObservations has %d entries after opt-out", leftoverObs)
+		}
+		if leftoverLast != 0 {
+			t.Fatalf("workbuddyLastSuccess has %d entries after opt-out", leftoverLast)
 		}
 		if fake.saveCount() != 0 {
 			t.Fatalf("SaveAuth called %d times for WorkBuddy", fake.saveCount())
@@ -1789,4 +1815,344 @@ func TestWorkBuddyWritePrioritiesFalseDisplaysWithoutPatch(t *testing.T) {
 	if len(ranked) != 1 || ranked[0].FillFirst != 100 || !ranked[0].Eligible {
 		t.Fatalf("display integers = %+v, want fill-first 100", ranked)
 	}
+}
+
+func TestWorkBuddyDefinitiveFailureClassification(t *testing.T) {
+	if !workBuddyDefinitiveFailure(errors.New("billing status 401")) {
+		t.Fatal("401 must be definitive")
+	}
+	if !workBuddyDefinitiveFailure(errors.New("billing status 403")) {
+		t.Fatal("403 must be definitive")
+	}
+	if !workBuddyDefinitiveFailure(errors.New("unauthorized")) {
+		t.Fatal("unauthorized must be definitive")
+	}
+	if !workBuddyDefinitiveFailure(errors.New("invalid token")) {
+		t.Fatal("invalid token must be definitive")
+	}
+	for _, msg := range []string{"billing status 429", "billing status 500", "host http do failed", "context canceled"} {
+		if workBuddyDefinitiveFailure(errors.New(msg)) {
+			t.Fatalf("%q must be transient", msg)
+		}
+	}
+}
+
+func TestWorkBuddyCatalogKeepsStaleAndErrorRows(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	okBody := wbMeterBody(t, []map[string]any{wbPack("Free Plan Subscription", 40, now.Add(48*time.Hour))})
+	statusByIndex := map[string]int{}
+	ids := []string{"wb0.json", "wb1.json", "wb2.json", "wb3.json", "wb4.json", "wb5.json"}
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}}
+	for _, id := range ids {
+		file, raw := wbCredentialFile(id, "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-" + id})
+		fake.files = append(fake.files, file)
+		fake.auth[file.AuthIndex] = raw
+		statusByIndex[file.AuthIndex] = http.StatusOK
+	}
+	fake.setServe(func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		fake.mu.Lock()
+		code := statusByIndex[req.AuthIndex]
+		fake.mu.Unlock()
+		if code == 0 {
+			code = http.StatusOK
+		}
+		if code != http.StatusOK {
+			return host.HTTPResponse{StatusCode: code}, nil
+		}
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: okBody}, nil
+	})
+	worker := NewWorker(router.NewMemoryQuota())
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nmax_age: 30m\nwrite_priorities: true\nprefer_used: true\n"))
+
+	setStatus := func(code int, which ...string) {
+		want := map[string]struct{}{}
+		for _, id := range which {
+			want["idx-"+id] = struct{}{}
+		}
+		fake.mu.Lock()
+		for index := range statusByIndex {
+			if len(want) == 0 {
+				statusByIndex[index] = code
+				continue
+			}
+			if _, ok := want[index]; ok {
+				statusByIndex[index] = code
+			} else {
+				statusByIndex[index] = http.StatusOK
+			}
+		}
+		fake.mu.Unlock()
+	}
+
+	cands := make([]pluginapi.SchedulerAuthCandidate, 0, len(ids))
+	for _, id := range ids {
+		cands = append(cands, pluginapi.SchedulerAuthCandidate{ID: id, Provider: "freetier"})
+	}
+
+	t.Run("fetch fail with previous success overlays stale without mutating cache", func(t *testing.T) {
+		setStatus(http.StatusOK)
+		worker.Refresh(context.Background(), fake)
+		byID := wbObsByID(t, worker)
+		if len(byID) != 6 {
+			t.Fatalf("catalog = %d, want 6", len(byID))
+		}
+		worker.mu.Lock()
+		cached := cloneWorkBuddyObservation(worker.workbuddyLastSuccess["wb0.json"])
+		worker.mu.Unlock()
+		if cached.Remain != 40 || cached.Stale || cached.FetchError != "" {
+			t.Fatalf("last success = %+v", cached)
+		}
+		setStatus(http.StatusTooManyRequests, "wb0.json")
+		worker.Refresh(context.Background(), fake)
+		row := wbObsByID(t, worker)["wb0.json"]
+		if !row.Stale || row.Remain != 40 || row.FetchError == "" || !strings.Contains(row.FetchError, "429") {
+			t.Fatalf("stale overlay = %+v", row)
+		}
+		if row.Qualifies(now, router.DefaultMaxAge) {
+			t.Fatal("stale overlay must not qualify")
+		}
+		if len(row.Packages) == 0 {
+			t.Fatal("stale overlay dropped packages")
+		}
+		worker.mu.Lock()
+		for i, observation := range worker.workbuddyObservations {
+			if observation.AuthID == "wb0.json" && len(observation.Packages) > 0 {
+				worker.workbuddyObservations[i].Packages[0].Remain = -1
+			}
+		}
+		after := worker.workbuddyLastSuccess["wb0.json"]
+		worker.mu.Unlock()
+		if after.Remain != 40 || after.Stale || after.FetchError != "" {
+			t.Fatalf("last-success cache mutated: %+v", after)
+		}
+		if len(after.Packages) == 0 || after.Packages[0].Remain != 40 {
+			t.Fatalf("last-success packages mutated: %+v", after.Packages)
+		}
+		if got, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{{ID: "wb0.json", Provider: "freetier"}}); ok || got != "" {
+			t.Fatalf("stale row entered pick snapshot: %q %v", got, ok)
+		}
+	})
+
+	t.Run("fetch fail with no previous is an error stub", func(t *testing.T) {
+		fresh := NewWorker(router.NewMemoryQuota())
+		fresh.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nwrite_priorities: false\n"))
+		one := &wbFakeHost{auth: map[string]json.RawMessage{}, serve: func(req host.HTTPRequest) (host.HTTPResponse, error) {
+			return host.HTTPResponse{StatusCode: http.StatusInternalServerError}, nil
+		}}
+		file, raw := wbCredentialFile("never.json", "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-never"})
+		one.files = append(one.files, file)
+		one.auth[file.AuthIndex] = raw
+		fresh.Refresh(context.Background(), one)
+		obs := fresh.WorkBuddyObservations()
+		if len(obs) != 1 {
+			t.Fatalf("catalog omitted the account: %+v", obs)
+		}
+		row := obs[0]
+		if row.Stale || row.FetchError == "" || row.Eligible || len(row.Packages) != 0 {
+			t.Fatalf("error stub = %+v", row)
+		}
+		bars := WorkBuddyConsolePackages(row)
+		if bars[0].CapacityPresent || bars[1].CapacityPresent || bars[2].CapacityPresent {
+			t.Fatalf("error remaining invented numbers: %+v", bars)
+		}
+		if row.Qualifies(now, router.DefaultMaxAge) {
+			t.Fatal("error stub must not qualify")
+		}
+		fresh.mu.Lock()
+		_, inPick := fresh.workbuddySnapshot["never.json"]
+		fresh.mu.Unlock()
+		if inPick {
+			t.Fatal("error stub entered pick snapshot")
+		}
+	})
+
+	t.Run("401 is error not stale overlay; 429 is stale", func(t *testing.T) {
+		setStatus(http.StatusOK)
+		worker.Refresh(context.Background(), fake)
+		setStatus(http.StatusUnauthorized, "wb0.json")
+		fake.mu.Lock()
+		statusByIndex["idx-wb1.json"] = http.StatusTooManyRequests
+		fake.mu.Unlock()
+		worker.Refresh(context.Background(), fake)
+		byID := wbObsByID(t, worker)
+		if byID["wb0.json"].Stale || byID["wb0.json"].FetchError == "" || !strings.Contains(byID["wb0.json"].FetchError, "401") {
+			t.Fatalf("401 row = %+v, want error stub", byID["wb0.json"])
+		}
+		if len(byID["wb0.json"].Packages) != 0 {
+			t.Fatalf("401 overlayed last remain: %+v", byID["wb0.json"])
+		}
+		if !byID["wb1.json"].Stale || byID["wb1.json"].Remain != 40 || !strings.Contains(byID["wb1.json"].FetchError, "429") {
+			t.Fatalf("429 row = %+v, want stale overlay", byID["wb1.json"])
+		}
+	})
+
+	t.Run("partial cycle keeps six console rows and ranks three successes", func(t *testing.T) {
+		setStatus(http.StatusOK)
+		worker.Refresh(context.Background(), fake)
+		firstSaves := fake.saveCount()
+		setStatus(http.StatusInternalServerError, "wb3.json", "wb4.json", "wb5.json")
+		worker.Refresh(context.Background(), fake)
+		obs := worker.WorkBuddyObservations()
+		if len(obs) != 6 {
+			t.Fatalf("catalog = %d, want 6", len(obs))
+		}
+		stale := 0
+		live := 0
+		for _, row := range obs {
+			if row.Stale {
+				stale++
+				continue
+			}
+			if workBuddyThisCycleSuccess(row) {
+				live++
+			}
+		}
+		if live != 3 || stale != 3 {
+			t.Fatalf("live=%d stale=%d, want 3 and 3", live, stale)
+		}
+		worker.mu.Lock()
+		pickSize := len(worker.workbuddySnapshot)
+		worker.mu.Unlock()
+		if pickSize != 3 {
+			t.Fatalf("pick snapshot = %d, want 3", pickSize)
+		}
+		ranked := RankWorkBuddyObservations(workBuddyThisCycleSuccesses(obs), now, router.DefaultMaxAge, true)
+		if len(ranked) != 3 {
+			t.Fatalf("rank input = %d, want 3 successes", len(ranked))
+		}
+		for _, row := range ranked {
+			if row.FillFirst < 98 || !row.Eligible {
+				t.Fatalf("partial rank = %+v, want 100/99/98 among successes", row)
+			}
+		}
+		secondNames := fake.savedNames()[firstSaves:]
+		for _, name := range secondNames {
+			switch name {
+			case "wb3.json", "wb4.json", "wb5.json":
+				t.Fatalf("failed account %s was rewritten: %v", name, secondNames)
+			}
+		}
+	})
+
+	t.Run("all-fail after five successes plus sixth listed", func(t *testing.T) {
+		five := NewWorker(router.NewMemoryQuota())
+		five.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nwrite_priorities: true\n"))
+		hostFive := &wbFakeHost{auth: map[string]json.RawMessage{}}
+		failAll := false
+		for i := 0; i < 5; i++ {
+			id := fmt.Sprintf("keep%d.json", i)
+			file, raw := wbCredentialFile(id, "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-" + id})
+			hostFive.files = append(hostFive.files, file)
+			hostFive.auth[file.AuthIndex] = raw
+		}
+		hostFive.setServe(func(req host.HTTPRequest) (host.HTTPResponse, error) {
+			if failAll {
+				return host.HTTPResponse{StatusCode: http.StatusBadGateway}, nil
+			}
+			return host.HTTPResponse{StatusCode: http.StatusOK, Body: okBody}, nil
+		})
+		five.Refresh(context.Background(), hostFive)
+		if len(five.WorkBuddyObservations()) != 5 {
+			t.Fatalf("first catalog = %d, want 5", len(five.WorkBuddyObservations()))
+		}
+		savesAfterFive := hostFive.saveCount()
+		file6, raw6 := wbCredentialFile("keep5.json", "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-keep5"})
+		hostFive.mu.Lock()
+		hostFive.files = append(hostFive.files, file6)
+		hostFive.auth[file6.AuthIndex] = raw6
+		hostFive.mu.Unlock()
+		failAll = true
+		five.Refresh(context.Background(), hostFive)
+		obs := five.WorkBuddyObservations()
+		if len(obs) != 6 {
+			t.Fatalf("all-fail catalog = %d, want 6", len(obs))
+		}
+		stale, errors := 0, 0
+		for _, row := range obs {
+			if row.Stale {
+				stale++
+			}
+			if !row.Stale && row.FetchError != "" {
+				errors++
+			}
+		}
+		if stale != 5 || errors != 1 {
+			t.Fatalf("all-fail stale=%d errors=%d, want 5 and 1", stale, errors)
+		}
+		five.mu.Lock()
+		pickSize := len(five.workbuddySnapshot)
+		five.mu.Unlock()
+		if pickSize != 0 {
+			t.Fatalf("all-fail pick snapshot = %d, want empty", pickSize)
+		}
+		if hostFive.saveCount() != savesAfterFive {
+			t.Fatalf("all-fail wrote priorities: before=%d after=%d", savesAfterFive, hostFive.saveCount())
+		}
+		if _, ok := five.PickWorkBuddyGlobalExpiry(cands); ok {
+			t.Fatal("all-fail pick must be fail-closed")
+		}
+	})
+
+	t.Run("success after stale updates cache", func(t *testing.T) {
+		setStatus(http.StatusOK)
+		worker.Refresh(context.Background(), fake)
+		setStatus(http.StatusInternalServerError, "wb2.json")
+		worker.Refresh(context.Background(), fake)
+		if !wbObsByID(t, worker)["wb2.json"].Stale {
+			t.Fatal("expected stale before recovery")
+		}
+		okBody2 := wbMeterBody(t, []map[string]any{wbPack("Free Plan Subscription", 12, now.Add(24*time.Hour))})
+		fake.setServe(func(req host.HTTPRequest) (host.HTTPResponse, error) {
+			code := statusByIndex[req.AuthIndex]
+			if code != http.StatusOK {
+				return host.HTTPResponse{StatusCode: code}, nil
+			}
+			if req.AuthIndex == "idx-wb2.json" {
+				return host.HTTPResponse{StatusCode: http.StatusOK, Body: okBody2}, nil
+			}
+			return host.HTTPResponse{StatusCode: http.StatusOK, Body: okBody}, nil
+		})
+		setStatus(http.StatusOK)
+		worker.Refresh(context.Background(), fake)
+		row := wbObsByID(t, worker)["wb2.json"]
+		if row.Stale || row.FetchError != "" || row.Remain != 12 {
+			t.Fatalf("recovered row = %+v, want fresh remain 12", row)
+		}
+		worker.mu.Lock()
+		cached := worker.workbuddyLastSuccess["wb2.json"]
+		worker.mu.Unlock()
+		if cached.Stale || cached.Remain != 12 {
+			t.Fatalf("recovered cache = %+v", cached)
+		}
+	})
+
+	t.Run("removed auth is dropped from catalog and last success", func(t *testing.T) {
+		setStatus(http.StatusOK)
+		fake.setServe(func(req host.HTTPRequest) (host.HTTPResponse, error) {
+			return host.HTTPResponse{StatusCode: http.StatusOK, Body: okBody}, nil
+		})
+		worker.Refresh(context.Background(), fake)
+		fake.mu.Lock()
+		kept := fake.files[:5]
+		fake.files = kept
+		fake.mu.Unlock()
+		worker.Refresh(context.Background(), fake)
+		byID := wbObsByID(t, worker)
+		if len(byID) != 5 {
+			t.Fatalf("catalog after removal = %d, want 5", len(byID))
+		}
+		if _, ok := byID["wb5.json"]; ok {
+			t.Fatal("removed auth stayed in catalog")
+		}
+		worker.mu.Lock()
+		_, cached := worker.workbuddyLastSuccess["wb5.json"]
+		_, inPick := worker.workbuddySnapshot["wb5.json"]
+		worker.mu.Unlock()
+		if cached {
+			t.Fatal("removed auth stayed in last-success cache")
+		}
+		if inPick {
+			t.Fatal("removed auth stayed in pick snapshot")
+		}
+	})
 }

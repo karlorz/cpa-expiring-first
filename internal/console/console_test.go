@@ -1827,3 +1827,80 @@ func TestCombinedAccountsUnchangedWithWorkBuddyObservations(t *testing.T) {
 		t.Fatalf("expected WorkBuddy JSON alongside unchanged Codex rows: %+v", after.WorkBuddyGlobal)
 	}
 }
+
+func TestStatusViewWorkBuddyStaleErrorKPIAndPills(t *testing.T) {
+	handler, sources := newTestHandler()
+	expiry := now.Add(48 * time.Hour)
+	sources.workbuddyObs = []probe.WorkBuddyObservation{
+		{
+			AuthID: "live-a.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 40, Total: 100, ExpiresAt: expiry, Eligible: true,
+			Packages: []freetier.PackageCredit{wbCap("Free Plan Subscription", 40, 100, 40, 100, expiry)},
+		},
+		{
+			AuthID: "live-b.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 30, Total: 100, ExpiresAt: expiry, Eligible: true,
+			Packages: []freetier.PackageCredit{wbCap("Free Plan Subscription", 30, 100, 30, 100, expiry)},
+		},
+		{
+			AuthID: "live-c.json", ObservedAt: now, PackageName: "Check-in Bonus Credits",
+			Remain: 20, Total: 100, ExpiresAt: expiry, Eligible: true,
+			Packages: []freetier.PackageCredit{wbCap("Check-in Bonus Credits", 20, 100, 20, 100, expiry)},
+		},
+		{
+			AuthID: "stale-a.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 40, Total: 100, ExpiresAt: expiry, Eligible: false, Stale: true,
+			StaleReason: "billing status 429", FetchError: "billing status 429",
+			Packages: []freetier.PackageCredit{wbCap("Free Plan Subscription", 40, 100, 40, 100, expiry)},
+		},
+		{
+			AuthID: "stale-b.json", ObservedAt: now, PackageName: "Free Plan Subscription",
+			Remain: 40, Total: 100, ExpiresAt: expiry, Eligible: false, Stale: true,
+			StaleReason: "billing status 500", FetchError: "billing status 500",
+			Packages: []freetier.PackageCredit{wbCap("Free Plan Subscription", 40, 100, 40, 100, expiry)},
+		},
+		{
+			AuthID: "error-a.json", FetchError: "billing status 401", Eligible: false,
+		},
+	}
+	wb := handler.statusView(context.Background()).WorkBuddyGlobal
+	if wb.Observed != 6 || wb.Eligible != 3 || wb.Stale != 2 || wb.Errors != 1 {
+		t.Fatalf("KPI counts observed=%d eligible=%d stale=%d errors=%d exhausted=%d", wb.Observed, wb.Eligible, wb.Stale, wb.Errors, wb.Exhausted)
+	}
+	if fmt.Sprintf("%d of %d", wb.Eligible, wb.Observed) == "3 of 3" {
+		t.Fatal("KPI must not report 3 of 3 for 6 listed / 3 live")
+	}
+	if wb.NextPick == nil || wb.NextPick.State != "eligible" {
+		t.Fatalf("next pick = %+v, want a live eligible row", wb.NextPick)
+	}
+	byID := map[string]WorkBuddyAccountView{}
+	for _, row := range wb.Accounts {
+		byID[row.AuthID] = row
+		if strings.Contains(strings.ToLower(row.AuthID), "workbuddy") {
+			continue
+		}
+	}
+	if byID["stale-a.json"].State != "stale" || !byID["stale-a.json"].Stale || byID["stale-a.json"].Eligible || byID["stale-a.json"].Next {
+		t.Fatalf("stale row looks live: %+v", byID["stale-a.json"])
+	}
+	if byID["stale-a.json"].Remain != 40 || !byID["stale-a.json"].Packages[0].Present {
+		t.Fatalf("stale remaining missing: %+v", byID["stale-a.json"])
+	}
+	if byID["error-a.json"].State != "error" || byID["error-a.json"].Eligible || byID["error-a.json"].Packages[0].Present {
+		t.Fatalf("error row = %+v, want Not supplied", byID["error-a.json"])
+	}
+	if !strings.Contains(StatusHTML, "pill warn', 'stale'") {
+		t.Fatal("page missing stale pill")
+	}
+	if !strings.Contains(StatusHTML, "pill bad', 'error'") {
+		t.Fatal("page missing error pill")
+	}
+	if !strings.Contains(StatusHTML, "eligibleNoteParts") || !strings.Contains(StatusHTML, "listed auths") {
+		t.Fatal("page KPI note does not mention stale/error counts")
+	}
+	for _, row := range handler.statusView(context.Background()).CombinedAccounts {
+		if strings.Contains(strings.ToLower(row.AuthID), "stale") || row.Provider == "workbuddyglobal" {
+			t.Fatalf("WorkBuddy leaked into combined_accounts: %+v", row)
+		}
+	}
+}

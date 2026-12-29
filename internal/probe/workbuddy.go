@@ -3,6 +3,7 @@ package probe
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -23,9 +24,10 @@ type workBuddyGlobalEntry struct {
 	packages   []freetier.PackageCredit
 }
 
-// WorkBuddyObservation is one successful WorkBuddy Global meter reading for the console.
-// Exhausted accounts (no remaining qualifying packages) are included here and omitted from
-// the pick snapshot so eligibility stays fail-closed.
+// WorkBuddyObservation is one WorkBuddy Global console catalog row. This-cycle successes
+// (including exhausted accounts) are stored cleanly. A transient fetch failure overlays the
+// last successful remain/packages with Stale=true. A missing last success or a definitive
+// credential failure keeps the account as an error stub. Picks never read stale or error rows.
 type WorkBuddyObservation struct {
 	AuthID      string
 	ObservedAt  time.Time
@@ -36,11 +38,20 @@ type WorkBuddyObservation struct {
 	Eligible    bool
 	Priority    int
 	Packages    []freetier.PackageCredit
+	Stale       bool
+	StaleReason string
+	FetchError  string
 }
 
+var errWorkBuddyProbeFailed = errors.New("probe failed")
+
 // Qualifies reports whether this observation is still pick-eligible at now: a remaining
-// qualifying package with a future expiry, observed within maxAge.
+// qualifying package with a future expiry, observed within maxAge. Stale overlays and
+// fetch-error stubs never qualify, even when last Remain is still positive.
 func (o WorkBuddyObservation) Qualifies(now time.Time, maxAge time.Duration) bool {
+	if !workBuddyThisCycleSuccess(o) {
+		return false
+	}
 	if !o.Eligible || o.Remain <= 0 || math.IsNaN(o.Remain) || o.ExpiresAt.IsZero() || !o.ExpiresAt.After(now) {
 		return false
 	}
@@ -321,7 +332,111 @@ func (w *Worker) clearWorkBuddyGlobal() {
 	w.mu.Lock()
 	w.workbuddySnapshot = nil
 	w.workbuddyObservations = nil
+	w.workbuddyLastSuccess = nil
 	w.mu.Unlock()
+}
+
+func cloneWorkBuddyObservation(o WorkBuddyObservation) WorkBuddyObservation {
+	o.Packages = cloneWorkBuddyPackages(o.Packages)
+	return o
+}
+
+func cloneWorkBuddyLastSuccessMap(src map[string]WorkBuddyObservation) map[string]WorkBuddyObservation {
+	if len(src) == 0 {
+		return map[string]WorkBuddyObservation{}
+	}
+	out := make(map[string]WorkBuddyObservation, len(src))
+	for id, observation := range src {
+		out[id] = cloneWorkBuddyObservation(observation)
+	}
+	return out
+}
+
+func workBuddyThisCycleSuccess(o WorkBuddyObservation) bool {
+	return !o.Stale && strings.TrimSpace(o.FetchError) == ""
+}
+
+func workBuddyThisCycleSuccesses(obs []WorkBuddyObservation) []WorkBuddyObservation {
+	out := make([]WorkBuddyObservation, 0, len(obs))
+	for _, observation := range obs {
+		if workBuddyThisCycleSuccess(observation) {
+			out = append(out, observation)
+		}
+	}
+	return out
+}
+
+func workBuddyCleanLastSuccess(o WorkBuddyObservation) WorkBuddyObservation {
+	o = cloneWorkBuddyObservation(o)
+	o.Stale = false
+	o.StaleReason = ""
+	o.FetchError = ""
+	return o
+}
+
+func workBuddyStaleOverlay(last WorkBuddyObservation, reason string) WorkBuddyObservation {
+	o := cloneWorkBuddyObservation(last)
+	o.Stale = true
+	o.StaleReason = reason
+	o.FetchError = reason
+	o.Eligible = false
+	return o
+}
+
+func workBuddyErrorStub(id string, priority int, reason string) WorkBuddyObservation {
+	return WorkBuddyObservation{
+		AuthID:     id,
+		Priority:   priority,
+		FetchError: reason,
+		Eligible:   false,
+	}
+}
+
+func workBuddyShortError(err error) string {
+	if err == nil {
+		return "probe failed"
+	}
+	msg := strings.TrimSpace(err.Error())
+	if msg == "" {
+		return "probe failed"
+	}
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "bearer ") || strings.Contains(lower, "access_token") {
+		return "probe failed"
+	}
+	if len(msg) > 160 {
+		return msg[:160]
+	}
+	return msg
+}
+
+func workBuddyDefinitiveFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	if strings.Contains(msg, "unauthorized") || strings.Contains(msg, "invalid token") || strings.Contains(msg, "credential invalid") {
+		return true
+	}
+	return strings.Contains(msg, "billing status 401") || strings.Contains(msg, "billing status 403")
+}
+
+func (w *Worker) markWorkBuddyCatalogListError(err error) {
+	reason := workBuddyShortError(err)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.workbuddyObservations) == 0 {
+		return
+	}
+	next := make([]WorkBuddyObservation, 0, len(w.workbuddyObservations))
+	for _, obs := range w.workbuddyObservations {
+		if last, ok := w.workbuddyLastSuccess[obs.AuthID]; ok {
+			next = append(next, workBuddyStaleOverlay(last, reason))
+			continue
+		}
+		next = append(next, workBuddyErrorStub(obs.AuthID, obs.Priority, reason))
+	}
+	w.workbuddyObservations = next
 }
 
 // WorkBuddyObservations returns a copy of the console-facing WorkBuddy Global meter list,
@@ -357,10 +472,10 @@ func (w *Worker) refreshWorkBuddyGlobal(ctx context.Context, client *host.Client
 	}
 	items, fileByID, errList := listWorkBuddyGlobalCredentials(ctx, client)
 	if errList != nil {
-		w.clearWorkBuddyGlobal()
+		w.markWorkBuddyCatalogListError(errList)
 		return
 	}
-	observed, observations := w.probeWorkBuddyGlobal(ctx, client, gen, items)
+	observed, observations, lastSuccess := w.probeWorkBuddyGlobal(ctx, client, gen, items)
 
 	w.mu.Lock()
 	if !w.ranking.WorkBuddyGlobalExpiryFirst() || w.workbuddyGen != gen {
@@ -369,16 +484,18 @@ func (w *Worker) refreshWorkBuddyGlobal(ctx context.Context, client *host.Client
 	}
 	w.workbuddySnapshot = observed
 	w.workbuddyObservations = observations
+	w.workbuddyLastSuccess = lastSuccess
 	cfg := w.ranking
 	write := w.writePriorities
 	w.mu.Unlock()
 
 	if write {
-		w.applyWorkBuddyPriorityWrites(ctx, client, fileByID, observations, cfg)
+		w.applyWorkBuddyPriorityWrites(ctx, client, fileByID, workBuddyThisCycleSuccesses(observations), cfg)
 	}
 }
 
 func (w *Worker) applyWorkBuddyPriorityWrites(ctx context.Context, client *host.Client, fileByID map[string]host.AuthFile, observations []WorkBuddyObservation, cfg router.Config) {
+	observations = workBuddyThisCycleSuccesses(observations)
 	if len(observations) == 0 || len(fileByID) == 0 {
 		return
 	}
@@ -415,12 +532,17 @@ type workBuddyProbeOutcome struct {
 	packages   []freetier.PackageCredit
 	priority   int
 	ok         bool
+	err        error
 }
 
-func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, gen uint64, items []credential) (map[string]workBuddyGlobalEntry, []WorkBuddyObservation) {
+func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, gen uint64, items []credential) (map[string]workBuddyGlobalEntry, []WorkBuddyObservation, map[string]WorkBuddyObservation) {
+	w.mu.Lock()
+	lastSuccess := cloneWorkBuddyLastSuccessMap(w.workbuddyLastSuccess)
+	w.mu.Unlock()
+
 	next := make(map[string]workBuddyGlobalEntry, len(items))
 	if len(items) == 0 {
-		return next, nil
+		return next, nil, map[string]WorkBuddyObservation{}
 	}
 	outcomes := make([]workBuddyProbeOutcome, len(items))
 	slots := make(chan struct{}, maxConcurrentProbes)
@@ -451,25 +573,46 @@ func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, 
 				DeviceToken:  item.material.DeviceToken,
 			})
 			if errFetch != nil {
+				outcomes[index] = workBuddyProbeOutcome{id: item.id, priority: item.priority, err: errFetch}
 				return
 			}
 			outcomes[index] = workBuddyProbeOutcome{id: item.id, observedAt: observedAt, packages: packages, priority: item.priority, ok: true}
 		}()
 	}
 	wg.Wait()
-	observations := make([]WorkBuddyObservation, 0, len(outcomes))
-	for _, outcome := range outcomes {
-		if !outcome.ok {
+	catalog := make([]WorkBuddyObservation, 0, len(items))
+	listed := make(map[string]struct{}, len(items))
+	for index, item := range items {
+		listed[item.id] = struct{}{}
+		outcome := outcomes[index]
+		if outcome.ok {
+			obs := workBuddyObservationFromPackages(outcome.id, outcome.observedAt, outcome.packages, outcome.priority)
+			catalog = append(catalog, obs)
+			lastSuccess[item.id] = workBuddyCleanLastSuccess(obs)
+			remaining := workBuddyQualifyingPackages(outcome.packages, outcome.observedAt)
+			if len(remaining) == 0 {
+				continue
+			}
+			next[item.id] = workBuddyGlobalEntry{observedAt: outcome.observedAt, packages: cloneWorkBuddyPackages(remaining)}
 			continue
 		}
-		observations = append(observations, workBuddyObservationFromPackages(outcome.id, outcome.observedAt, outcome.packages, outcome.priority))
-		remaining := workBuddyQualifyingPackages(outcome.packages, outcome.observedAt)
-		if len(remaining) == 0 {
+		errFetch := outcome.err
+		if errFetch == nil {
+			errFetch = errWorkBuddyProbeFailed
+		}
+		reason := workBuddyShortError(errFetch)
+		if last, ok := lastSuccess[item.id]; ok && !workBuddyDefinitiveFailure(errFetch) {
+			catalog = append(catalog, workBuddyStaleOverlay(last, reason))
 			continue
 		}
-		next[outcome.id] = workBuddyGlobalEntry{observedAt: outcome.observedAt, packages: cloneWorkBuddyPackages(remaining)}
+		catalog = append(catalog, workBuddyErrorStub(item.id, item.priority, reason))
 	}
-	return next, observations
+	for id := range lastSuccess {
+		if _, ok := listed[id]; !ok {
+			delete(lastSuccess, id)
+		}
+	}
+	return next, catalog, lastSuccess
 }
 
 func workBuddyObservationFromPackages(id string, observedAt time.Time, packages []freetier.PackageCredit, priority int) WorkBuddyObservation {

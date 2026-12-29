@@ -1,3 +1,7 @@
+## v0.3.45
+
+- WorkBuddy Global console keeps every currently listed host auth and shows last successful usage as **stale**, or an **error** stub, when this cycle's usage fetch fails. Picks and fill-first priority writes stay fail-closed on this-cycle successes only. A failed credential listing no longer wipes the last catalog.
+
 ## v0.3.44
 
 - WorkBuddy Remaining display source selection matches `packageRemainUsed` only when the selected pair is complete. Explicit `CycleCapacitySize > 0` requires explicit `CycleCapacityRemain`; missing or null remain is **Not supplied** even if Capacity exists. `CycleCapacitySize` missing or `<= 0` uses the explicit Capacity pair. Display numbers reuse `packageRemainUsed` after that presence check, including `CycleCapacityUsed` (size 100 remain 90 used 40 displays 60/100). Cycle `0/0` plus Capacity `79/100` displays 79/100; ranking Remain/Total stay 79/100. Ranking `packageRemainUsed` still treats missing cycle remain/size as 0 via `int64OrZero`; picks, fill-first 100/99/98, and `PatchPriority` are unchanged. Bonus Pack stays display-only. Mixed complete/incomplete same-name SUM stays **Not supplied**; complete 5/25+40/400 still 45/425.

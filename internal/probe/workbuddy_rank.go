@@ -193,6 +193,9 @@ func workBuddyObservationFresh(o WorkBuddyObservation, now time.Time, maxAge tim
 }
 
 func workBuddyRankPackageFromObservation(o WorkBuddyObservation, now time.Time, maxAge time.Duration) (freetier.PackageCredit, bool) {
+	if !workBuddyThisCycleSuccess(o) {
+		return freetier.PackageCredit{}, false
+	}
 	if !workBuddyObservationFresh(o, now, maxAge) {
 		return freetier.PackageCredit{}, false
 	}
