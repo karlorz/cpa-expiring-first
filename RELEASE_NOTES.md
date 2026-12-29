@@ -1,3 +1,7 @@
+## v0.3.37
+
+- Default `workbuddy_global_expiry_first` is now `true` (registered Plugins field: Default true). Empty YAML and `enabled: true` with the key omitted enable single-provider freetier / workbuddyglobal expiry-first picks. Set `workbuddy_global_expiry_first: false` to leave that queue with FreeTier 2API. Routing contract otherwise unchanged: no WorkBuddy priority writes; Codex, Live Voice, `fill_first_pins`, `prefer_used`, and `write_priorities` stay as they were.
+
 ## v0.3.36
 
 - Add opt-in `workbuddy_global_expiry_first` (default `false`, registered as a boolean Plugins field). When enabled, single-provider requests on `freetier` or canonical `workbuddyglobal` routes pick from host-supplied candidates by earliest future expiry of positive-remaining `Free Plan Subscription` or `Check-in Bonus Credits` packages (case-insensitive trimmed exact names; `Bonus Pack` ignored), then host priority descending and stable auth ID. `write_priorities`, `prefer_used`, `fill_first_pins`, Codex, Live Voice, and other providers are unchanged.

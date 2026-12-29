@@ -4,7 +4,7 @@ A [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) scheduler plugin f
 
 This is the `karlorz` fork of [magoz/cpa-expiring-first](https://github.com/magoz/cpa-expiring-first). It keeps the weekly-soonest ranking and the sticky fallback, and adds:
 
-- **In-process quota probes** for Antigravity, Claude, Codex and xAI, run on a background interval. The plugin no longer depends on an external writer for its readings. FreeTier / WorkBuddy stays with FreeTier 2API by default, with an opt-in [WorkBuddy Global Expiring First](#workbuddy-global-expiring-first-opt-in) mode.
+- **In-process quota probes** for Antigravity, Claude, Codex and xAI, run on a background interval. The plugin no longer depends on an external writer for its readings. [WorkBuddy Global expiry-first](#workbuddy-global-expiry-first) is on by default for single-provider freetier / workbuddyglobal routes; set `workbuddy_global_expiry_first: false` to leave that queue with FreeTier 2API.
 - **An optional quota file overlay**, which can still override individual accounts (see [Quota file](#quota-file)).
 - **Live Voice passthrough** for Codex Live/Realtime traffic, so this can be the only scheduler plugin installed.
 - **A console page** showing quota windows, configured and observed model previews, and the picks this plugin served.
@@ -26,9 +26,9 @@ Every `probe_interval` (default `5m`) the plugin reads supported credentials' qu
 
 `used_percent` is `100 - remaining`, `auth_id` is the CLIProxyAPI credential ID (the auth file name), and each reading carries the reset time the provider reports.
 
-## WorkBuddy Global expiry-first (opt-in)
+## WorkBuddy Global expiry-first
 
-Set `workbuddy_global_expiry_first: true` in the plugin configuration to enable this feature. The default is `false`; FreeTier 2API handles its usual routing until enabled.
+`workbuddy_global_expiry_first` defaults to `true`. Omit the key or set it to `true` to keep direct WorkBuddy Global expiry-first picks. Set `workbuddy_global_expiry_first: false` to leave that queue with FreeTier 2API.
 
 - For single-provider FreeTier or WorkBuddy Global requests, the plugin selects an available WorkBuddy Global account with positive **Free Plan Subscription** or **Check-in Bonus Credits** remaining. It chooses the earliest future expiry among those packages. **Bonus Pack** and other packages do not qualify. Equal expiry times use host priority, then account ID, as tie-breakers.
 - The plugin requires a WorkBuddy Global `vendor` field in the credential before probing the WorkBuddy Global personal meter. A conflicting provider, realm, or domain excludes the credential. Multi-provider requests, WorkBuddy CN, Codex, Live Voice, and other vendors keep their existing routing.
@@ -243,10 +243,11 @@ plugins:
       write_priorities: true
       # Existing FreeTier preference; does not affect WorkBuddy Global expiry-first picks.
       prefer_used: true
-      # Opt in to direct WorkBuddy Global expiry-first picks on single-provider freetier /
-      # workbuddyglobal requests. Default false: FreeTier 2API keeps that queue.
-      # Never writes WorkBuddy credentials or touches shared router quota/pins.
-      workbuddy_global_expiry_first: false
+      # Direct WorkBuddy Global expiry-first picks on single-provider freetier /
+      # workbuddyglobal requests. Default true. Set false to leave that queue
+      # with FreeTier 2API. Never writes WorkBuddy credentials or touches shared
+      # router quota/pins.
+      workbuddy_global_expiry_first: true
       # Rank unused Codex weekly windows (0% used) first so a real request starts
       # the OpenAI timer. Default true.
       prefer_unused_codex: true

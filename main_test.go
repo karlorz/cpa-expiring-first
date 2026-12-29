@@ -235,7 +235,7 @@ func TestConfigFieldsDeclarePluginDefaults(t *testing.T) {
 	if cfg.MaxAge() != 30*time.Minute || cfg.ProbeInterval() != 5*time.Minute || !cfg.WritePriorities() || !cfg.PreferUsed() || !cfg.PreferUnusedCodex() || !cfg.CodexWindowStartPing() || cfg.CodexWindowStartAfter() != 30*time.Minute || cfg.ProbeAntigravityClaudeGPT() {
 		t.Fatalf("ParseConfig defaults = max_age=%s probe_interval=%s write_priorities=%v prefer_used=%v prefer_unused_codex=%v ping=%v after=%s claude_gpt=%v", cfg.MaxAge(), cfg.ProbeInterval(), cfg.WritePriorities(), cfg.PreferUsed(), cfg.PreferUnusedCodex(), cfg.CodexWindowStartPing(), cfg.CodexWindowStartAfter(), cfg.ProbeAntigravityClaudeGPT())
 	}
-	if got["workbuddy_global_expiry_first"].Type != pluginapi.ConfigFieldTypeBoolean || !strings.Contains(got["workbuddy_global_expiry_first"].Description, "Default false") || cfg.WorkBuddyGlobalExpiryFirst() {
+	if got["workbuddy_global_expiry_first"].Type != pluginapi.ConfigFieldTypeBoolean || !strings.Contains(got["workbuddy_global_expiry_first"].Description, "Default true") || !cfg.WorkBuddyGlobalExpiryFirst() {
 		t.Fatalf("workbuddy_global_expiry_first field or default mismatch: %+v enabled=%v", got["workbuddy_global_expiry_first"], cfg.WorkBuddyGlobalExpiryFirst())
 	}
 }
@@ -467,7 +467,10 @@ func TestPickWorkBuddyGlobalExpiryEndToEndAndDelegation(t *testing.T) {
 
 	// Opt-out disables direct picks immediately and prevents new WorkBuddy probe calls.
 	beforeCalls := fake.meterCallCount()
-	offCfg := router.DefaultConfig()
+	offCfg, errOff := router.ParseConfig([]byte("workbuddy_global_expiry_first: false\n"))
+	if errOff != nil {
+		t.Fatal(errOff)
+	}
 	scheduler.Configure(offCfg)
 	probeWorker.Configure(offCfg)
 	if offResp := decodePick(t, wbReq); offResp.Handled {

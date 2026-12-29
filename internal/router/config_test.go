@@ -241,24 +241,31 @@ func TestParseConfigProbeAntigravityClaudeGPT(t *testing.T) {
 }
 
 func TestParseConfigWorkBuddyGlobalExpiryFirst(t *testing.T) {
-	if DefaultConfig().WorkBuddyGlobalExpiryFirst() {
-		t.Fatal("DefaultConfig().WorkBuddyGlobalExpiryFirst() = true, want false")
+	if !DefaultConfig().WorkBuddyGlobalExpiryFirst() {
+		t.Fatal("DefaultConfig().WorkBuddyGlobalExpiryFirst() = false, want true")
 	}
-	for _, raw := range []string{"", "enabled: true\n", "workbuddy_global_expiry_first: false\n"} {
+	for _, raw := range []string{"", "enabled: true\n"} {
 		cfg, err := ParseConfig([]byte(raw))
 		if err != nil {
 			t.Fatalf("ParseConfig(%q): %v", raw, err)
 		}
-		if cfg.WorkBuddyGlobalExpiryFirst() {
-			t.Fatalf("ParseConfig(%q).WorkBuddyGlobalExpiryFirst() = true, want false", raw)
+		if !cfg.WorkBuddyGlobalExpiryFirst() {
+			t.Fatalf("ParseConfig(%q).WorkBuddyGlobalExpiryFirst() = false, want true", raw)
 		}
+	}
+	cfgFalse, errFalse := ParseConfig([]byte("workbuddy_global_expiry_first: false\n"))
+	if errFalse != nil {
+		t.Fatal(errFalse)
+	}
+	if cfgFalse.WorkBuddyGlobalExpiryFirst() {
+		t.Fatal("WorkBuddyGlobalExpiryFirst() = true, want false when explicitly disabled")
 	}
 	cfg, err := ParseConfig([]byte("workbuddy_global_expiry_first: true\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !cfg.WorkBuddyGlobalExpiryFirst() {
-		t.Fatal("WorkBuddyGlobalExpiryFirst() = false, want true when opted in")
+		t.Fatal("WorkBuddyGlobalExpiryFirst() = false, want true when set")
 	}
 	if cfg.Applies("freetier") || cfg.Applies("workbuddyglobal") || !ExcludeFromScheduler("freetier") || !ExcludeFromScheduler("workbuddyglobal") {
 		t.Fatal("host scheduler exclusion and priority-write exclusion must stay unchanged")
