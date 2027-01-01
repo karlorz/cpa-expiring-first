@@ -1,3 +1,8 @@
+## v0.3.49
+
+- WorkBuddy priority persistence reads the current canonical physical credential before deciding whether to save, then verifies the physical integer after a single bounded save. Stale listed priorities and callback-only success no longer count as physical verification. Malformed documents, identity changes, detected conflicts and unreadable or unequal readbacks are reported with sanitized cycle summaries.
+- File-backed regressions separate listed metadata, callback cache and physical JSON, covering stale skips, no-op verification, failed saves, refreshed-field preservation and later overwrites. Ranking, default opt-outs, provider requests and ordinary pacing remain unchanged. Verification establishes equality at the readback instant; concurrent whole-document writers can still race with a save or change priority later.
+
 ## v0.3.48
 
 - Equal-expiry WorkBuddy package rows follow the same prefer-used and package-name policy as account ranking. A deterministic per-row balance tie-break keeps selected rows independent of provider row order. Direct picks, next-pick display, and priority writes share this selection, with explicit prefer_used false preserved.

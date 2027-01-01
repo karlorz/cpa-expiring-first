@@ -545,39 +545,65 @@ func (w *Worker) refreshWorkBuddyGlobal(ctx context.Context, client *host.Client
 	w.mu.Unlock()
 
 	if write {
-		w.applyWorkBuddyPriorityWrites(ctx, client, fileByID, workBuddyThisCycleSuccesses(observations), cfg)
+		w.applyWorkBuddyPriorityWrites(ctx, client, gen, fileByID, workBuddyThisCycleSuccesses(observations), cfg)
 	}
 }
 
-func (w *Worker) applyWorkBuddyPriorityWrites(ctx context.Context, client *host.Client, fileByID map[string]host.AuthFile, observations []WorkBuddyObservation, cfg router.Config) {
+// workBuddyPriorityWriteActive mirrors Configure's generation guard and current write/feature
+// gates under a short lock. The lock is never held across host callbacks or disk I/O.
+func (w *Worker) workBuddyPriorityWriteActive(gen uint64) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.writePriorities && w.ranking.WritePriorities() && w.ranking.WorkBuddyGlobalExpiryFirst() && w.workbuddyGen == gen
+}
+
+func (w *Worker) applyWorkBuddyPriorityWrites(ctx context.Context, client *host.Client, gen uint64, fileByID map[string]host.AuthFile, observations []WorkBuddyObservation, cfg router.Config) {
+	if ctx == nil || client == nil || ctx.Err() != nil {
+		return
+	}
 	observations = workBuddyThisCycleSuccesses(observations)
 	if len(observations) == 0 || len(fileByID) == 0 {
 		return
 	}
+	if !w.workBuddyPriorityWriteActive(gen) {
+		return
+	}
 	now := time.Now().UTC()
 	ranked := RankWorkBuddyObservations(observations, now, cfg.MaxAge(), cfg.PreferUsed())
-	failedWrites := 0
+	started := time.Now()
+	checked, unchanged, patched, failed := 0, 0, 0, 0
+	beforeSave := func() bool {
+		return ctx.Err() == nil && w.workBuddyPriorityWriteActive(gen)
+	}
 	for _, row := range ranked {
+		if !beforeSave() {
+			break
+		}
+		checked++
 		file, okFile := fileByID[row.Observation.AuthID]
 		if !okFile {
+			failed++
 			continue
 		}
-		to := row.FillFirst
-		if file.Priority == to {
-			continue
+		status, _ := client.EnsureWorkBuddyPriority(ctx, file, row.FillFirst, beforeSave)
+		switch status {
+		case host.WorkBuddyPriorityVerifiedUnchanged:
+			unchanged++
+		case host.WorkBuddyPriorityPatchedVerified:
+			patched++
+		default:
+			failed++
 		}
-		if err := client.PatchPriority(ctx, file, to); err != nil {
-			failedWrites++
-		}
-	}
-	if failedWrites == 0 {
-		return
 	}
 	w.mu.Lock()
 	starter := w.starter
 	w.mu.Unlock()
 	if starter != nil {
-		starter.report(fmt.Sprintf("expiring-first: %d WorkBuddy Global priority writes failed; host priority readback may differ from the rank", failedWrites))
+		// Sanitized cycle/time/count summary only: no paths, names, IDs, tokens, or raw errors.
+		starter.report(fmt.Sprintf(
+			"expiring-first: WorkBuddy Global priority cycle summary time=%s cycle_ms=%d checked=%d verified_unchanged=%d patched_verified=%d failed=%d",
+			time.Now().UTC().Format(time.RFC3339), time.Since(started).Milliseconds(), checked, unchanged, patched, failed,
+		))
 	}
 }
 
