@@ -599,7 +599,7 @@ func TestWorkBuddyPriorityWorkerFailureModesNoRetryOrFallback(t *testing.T) {
 	})
 
 	t.Run("readback name mapping changed after save fails once without retry", func(t *testing.T) {
-		fake, file := newOneAccount(t, map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-wb-only-secret", "priority": 5})
+		fake, _ := newOneAccount(t, map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-wb-only-secret", "priority": 5})
 		var phase atomic.Bool
 		fake.serve = func(req host.HTTPRequest) (host.HTTPResponse, error) {
 			phase.Store(true)
