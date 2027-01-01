@@ -228,6 +228,7 @@ func (c *Client) readWorkBuddyPhysical(ctx context.Context, authIndex, name, wan
 	rawPri, present := obj["priority"]
 	priority := 0
 	if present {
+		var err error
 		priority, err = parseWorkBuddyPriorityInt(rawPri)
 		if err != nil {
 			return workBuddyPhysicalSnapshot{}, err
