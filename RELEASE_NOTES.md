@@ -1,3 +1,8 @@
+## v0.3.48
+
+- Equal-expiry WorkBuddy package rows follow the same prefer-used and package-name policy as account ranking. A deterministic per-row balance tie-break keeps selected rows independent of provider row order. Direct picks, next-pick display, and priority writes share this selection, with explicit prefer_used false preserved.
+- Add same-name and mixed-package row-permutation regressions through the meter parser, console, and persisted priorities. Existing expiry, stale/error, credential-list max_age fallback, display sums, and paced meter behavior remain unchanged.
+
 ## v0.3.47
 
 - WorkBuddy Global expiry-first includes Bonus Pack by default. Accounts are ranked by their earliest positive, unexpired package row across Bonus Pack, Free Plan Subscription, and Check-in Bonus Credits. Expiry takes precedence over prefer-used and package-type preferences; those break equal-expiry ties. Direct picks, displayed next pick, and fill-first priority integers use the same ranking.

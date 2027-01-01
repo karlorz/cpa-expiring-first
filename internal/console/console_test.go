@@ -1924,3 +1924,42 @@ func TestStatusViewWorkBuddyBonusExpiryLeadsByDefault(t *testing.T) {
 		t.Fatal("console still forces Bonus Pack to display only")
 	}
 }
+
+func TestStatusViewWorkBuddyEqualExpiryPermutations(t *testing.T) {
+	expiry := now.Add(time.Hour)
+	for _, mixed := range []bool{false, true} {
+		for _, preferUsed := range []bool{true, false} {
+			for _, reverse := range []bool{false, true} {
+				handler, sources := newTestHandler()
+				sources.extraConfig = fmt.Sprintf("prefer_used: %v\n", preferUsed)
+				name := "Bonus Pack"
+				if mixed {
+					name = "Free Plan Subscription"
+				}
+				rows := []freetier.PackageCredit{wbCap(name, 100, 100, 100, 100, expiry), wbCap("Bonus Pack", 10, 100, 10, 100, expiry)}
+				if reverse {
+					rows[0], rows[1] = rows[1], rows[0]
+				}
+				sources.workbuddyObs = []probe.WorkBuddyObservation{
+					{AuthID: "a.json", Priority: 100, ObservedAt: now, Packages: rows},
+					{AuthID: "b.json", Priority: 50, ObservedAt: now, Packages: []freetier.PackageCredit{wbCap("Bonus Pack", 50, 100, 50, 100, expiry)}},
+				}
+				wb := handler.statusView(context.Background()).WorkBuddyGlobal
+				wantName, wantRemain := "Bonus Pack", float64(10)
+				if mixed && !preferUsed {
+					wantName, wantRemain = "Free Plan Subscription", 100
+				}
+				if wb.NextPick == nil || wb.NextPick.AuthID != "a.json" || wb.NextPick.Package != wantName || wb.NextPick.Remain != wantRemain || wb.NextPick.FillFirst != 100 || len(wb.Accounts) != 2 || wb.Accounts[1].FillFirst != 99 {
+					t.Fatalf("mixed=%v prefer_used=%v reverse=%v view=%+v", mixed, preferUsed, reverse, wb)
+				}
+				bonusRemain, bonusTotal := float64(110), float64(200)
+				if mixed {
+					bonusRemain, bonusTotal = 10, 100
+				}
+				if bar := wb.NextPick.Packages[2]; !bar.Present || bar.Remain != bonusRemain || bar.Total != bonusTotal {
+					t.Fatalf("Bonus display sum changed: %+v", bar)
+				}
+			}
+		}
+	}
+}
