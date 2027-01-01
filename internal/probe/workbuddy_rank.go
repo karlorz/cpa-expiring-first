@@ -42,7 +42,7 @@ func cloneWorkBuddyPackages(packages []freetier.PackageCredit) []freetier.Packag
 func workBuddyQualifyingPackages(packages []freetier.PackageCredit, now time.Time) []freetier.PackageCredit {
 	var out []freetier.PackageCredit
 	for _, pkg := range packages {
-		if workBuddyTargetPackage(pkg.Name) && pkg.Remain > 0 && !math.IsNaN(pkg.Remain) && pkg.ExpiresAt.After(now) {
+		if workBuddyTargetPackage(pkg.Name) && pkg.Remain > 0 && !math.IsNaN(pkg.Remain) && !math.IsInf(pkg.Remain, 0) && !pkg.ExpiresAt.IsZero() && pkg.ExpiresAt.After(now) {
 			out = append(out, pkg)
 		}
 	}
@@ -59,8 +59,8 @@ func workBuddyConsoleNamedPackages(packages []freetier.PackageCredit) []freetier
 	return out
 }
 
-// WorkBuddyRemainingBarNames is the console Remaining column order. The last
-// name is display-only and never a ranking target.
+// WorkBuddyRemainingBarNames is the console Remaining column order. All three
+// names are also accepted ranking targets.
 var WorkBuddyRemainingBarNames = []string{
 	"Free Plan Subscription",
 	"Check-in Bonus Credits",
@@ -156,14 +156,10 @@ func WorkBuddyConsolePackages(o WorkBuddyObservation) []freetier.PackageCredit {
 }
 
 func workBuddyRankPackageLess(a, b freetier.PackageCredit) bool {
-	ap, bp := workBuddyPackagePref(a.Name), workBuddyPackagePref(b.Name)
-	if ap != bp {
-		return ap < bp
-	}
 	if !a.ExpiresAt.Equal(b.ExpiresAt) {
 		return a.ExpiresAt.Before(b.ExpiresAt)
 	}
-	return false
+	return workBuddyPackagePref(a.Name) < workBuddyPackagePref(b.Name)
 }
 
 func workBuddyRankPackage(packages []freetier.PackageCredit, now time.Time) (freetier.PackageCredit, bool) {
@@ -225,12 +221,6 @@ func workBuddyRankLess(a, b workBuddyRankKey, preferUsed bool) bool {
 		return a.eligible
 	}
 	if a.eligible {
-		if preferUsed && a.used != b.used {
-			return a.used
-		}
-		if a.pref != b.pref {
-			return a.pref < b.pref
-		}
 		if !a.expiry.Equal(b.expiry) {
 			if a.expiry.IsZero() {
 				return false
@@ -239,6 +229,12 @@ func workBuddyRankLess(a, b workBuddyRankKey, preferUsed bool) bool {
 				return true
 			}
 			return a.expiry.Before(b.expiry)
+		}
+		if preferUsed && a.used != b.used {
+			return a.used
+		}
+		if a.pref != b.pref {
+			return a.pref < b.pref
 		}
 	}
 	if a.priority != b.priority {
@@ -259,9 +255,10 @@ func workBuddyFillFirstInteger(eligibleOrder int, eligible bool) int {
 }
 
 // RankWorkBuddyObservations orders WorkBuddy Global rows for display, next-pick, and
-// fill-first integers: eligible before exhausted; used before unused when preferUsed;
-// Free Plan Subscription before Check-in Bonus Credits; earliest remaining expiry;
-// host priority descending; stable auth ID.
+// fill-first integers: eligible before exhausted; earliest remaining expiry across
+// Free Plan Subscription, Check-in Bonus Credits, and Bonus Pack; used before unused
+// when preferUsed; Free Plan Subscription then Check-in Bonus Credits then Bonus Pack
+// at equal expiry; host priority descending; stable auth ID.
 func RankWorkBuddyObservations(obs []WorkBuddyObservation, now time.Time, maxAge time.Duration, preferUsed bool) []WorkBuddyRankedAccount {
 	now = now.UTC()
 	type scored struct {

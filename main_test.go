@@ -235,7 +235,7 @@ func TestConfigFieldsDeclarePluginDefaults(t *testing.T) {
 	if cfg.MaxAge() != 30*time.Minute || cfg.ProbeInterval() != 5*time.Minute || !cfg.WritePriorities() || !cfg.PreferUsed() || !cfg.PreferUnusedCodex() || !cfg.CodexWindowStartPing() || cfg.CodexWindowStartAfter() != 30*time.Minute || cfg.ProbeAntigravityClaudeGPT() {
 		t.Fatalf("ParseConfig defaults = max_age=%s probe_interval=%s write_priorities=%v prefer_used=%v prefer_unused_codex=%v ping=%v after=%s claude_gpt=%v", cfg.MaxAge(), cfg.ProbeInterval(), cfg.WritePriorities(), cfg.PreferUsed(), cfg.PreferUnusedCodex(), cfg.CodexWindowStartPing(), cfg.CodexWindowStartAfter(), cfg.ProbeAntigravityClaudeGPT())
 	}
-	if got["workbuddy_global_expiry_first"].Type != pluginapi.ConfigFieldTypeBoolean || !strings.Contains(got["workbuddy_global_expiry_first"].Description, "Default true") || !cfg.WorkBuddyGlobalExpiryFirst() {
+	if got["workbuddy_global_expiry_first"].Type != pluginapi.ConfigFieldTypeBoolean || !strings.Contains(got["workbuddy_global_expiry_first"].Description, "Default true") || !strings.Contains(got["workbuddy_global_expiry_first"].Description, "Bonus Pack") || !cfg.WorkBuddyGlobalExpiryFirst() {
 		t.Fatalf("workbuddy_global_expiry_first field or default mismatch: %+v enabled=%v", got["workbuddy_global_expiry_first"], cfg.WorkBuddyGlobalExpiryFirst())
 	}
 }

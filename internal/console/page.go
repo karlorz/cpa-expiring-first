@@ -180,7 +180,7 @@ const StatusHTML = `<!doctype html>
     <div class="wb-head">
       <div>
         <h2>WorkBuddy Global <span class="pill expiry">expiry-first</span></h2>
-        <p class="muted">Single-provider picks, ranked by applied fill-first / usage queue of remaining <strong>Free Plan Subscription</strong> or <strong>Check-in Bonus Credits</strong>. Remaining shows those two plus <strong>Bonus Pack</strong> (display only).</p>
+        <p class="muted">Single-provider picks use the earliest expiry with credit remaining across <strong>Free Plan Subscription</strong>, <strong>Check-in Bonus Credits</strong>, and <strong>Bonus Pack</strong>. Expiry takes precedence over usage and package type.</p>
         <p class="muted">Remaining is that account's OAuth 资源包明细: SUM of same-name display remain/total when every same-name row is complete.</p>
       </div>
       <div class="pill info">freetier / workbuddyglobal · in-memory snapshot</div>
@@ -888,7 +888,7 @@ const StatusHTML = `<!doctype html>
     });
     workBuddyBarNames.forEach(function (name) {
       var pkg = byName[name.toLowerCase()] || {};
-      var displayOnly = pkg.display_only === true || name.toLowerCase() === 'bonus pack';
+      var displayOnly = pkg.display_only === true;
       var present = pkg.present === true;
       if (pkg.present == null && Number(pkg.total) > 0) { present = true; }
       var remain = Number(pkg.remain);
@@ -1016,7 +1016,7 @@ const StatusHTML = `<!doctype html>
     card.classList.remove('hidden');
     var next = wb.next_pick || {};
     var nextValue = 'none';
-    var nextNote = 'applied fill-first / usage queue';
+    var nextNote = 'earliest package expiry first';
     if (next.short_label || next.label) {
       nextValue = (next.short_label || next.label) + (next.expires_in ? ' · ' + next.expires_in : '');
     }

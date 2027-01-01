@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -56,26 +57,54 @@ func TestWorkBuddyFillFirstIntegersOnEligibleList(t *testing.T) {
 	}
 }
 
-func TestWorkBuddyRankPackagePrefersFPSOverEarlierCheckin(t *testing.T) {
+func TestWorkBuddyRankPackagePicksEarliestExpiryThenNamePref(t *testing.T) {
 	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
 	pkg, ok := workBuddyRankPackage([]freetier.PackageCredit{
 		{Name: "Check-in Bonus Credits", Remain: 10, Total: 100, ExpiresAt: now.Add(time.Hour)},
 		{Name: "Free Plan Subscription", Remain: 50, Total: 100, ExpiresAt: now.Add(5 * time.Hour)},
 	}, now)
+	if !ok || pkg.Name != "Check-in Bonus Credits" || pkg.Remain != 10 || pkg.Total != 100 {
+		t.Fatalf("rank package = %+v %v, want earlier Check-in over later FPS", pkg, ok)
+	}
+
+	pkg, ok = workBuddyRankPackage([]freetier.PackageCredit{
+		{Name: "Free Plan Subscription", Remain: 50, Total: 100, ExpiresAt: now.Add(5 * time.Hour)},
+		{Name: "Check-in Bonus Credits", Remain: 10, Total: 100, ExpiresAt: now.Add(time.Hour)},
+		{Name: " bonus pack ", Remain: 7, Total: 20, ExpiresAt: now.Add(30 * time.Minute)},
+	}, now)
+	if !ok || pkg.Name != " bonus pack " || pkg.Remain != 7 || pkg.Total != 20 {
+		t.Fatalf("rank package = %+v %v, want earliest Bonus Pack row", pkg, ok)
+	}
+
+	// Package-name preference applies only at equal expiry: FPS, then Check-in, then Bonus Pack.
+	same := now.Add(2 * time.Hour)
+	pkg, ok = workBuddyRankPackage([]freetier.PackageCredit{
+		{Name: "Bonus Pack", Remain: 30, Total: 100, ExpiresAt: same},
+		{Name: "Check-in Bonus Credits", Remain: 10, Total: 100, ExpiresAt: same},
+		{Name: "Free Plan Subscription", Remain: 50, Total: 100, ExpiresAt: same},
+	}, now)
 	if !ok || pkg.Name != "Free Plan Subscription" {
-		t.Fatalf("rank package = %+v %v, want FPS", pkg, ok)
+		t.Fatalf("equal-expiry rank package = %+v %v, want FPS first", pkg, ok)
+	}
+	pkg, ok = workBuddyRankPackage([]freetier.PackageCredit{
+		{Name: "Bonus Pack", Remain: 30, Total: 100, ExpiresAt: same},
+		{Name: "Check-in Bonus Credits", Remain: 10, Total: 100, ExpiresAt: same},
+	}, now)
+	if !ok || pkg.Name != "Check-in Bonus Credits" {
+		t.Fatalf("equal-expiry Check-in vs Bonus = %+v %v, want Check-in", pkg, ok)
 	}
 }
 
-func TestRankWorkBuddyIgnoresHugeBonusPackForUsedFPS(t *testing.T) {
+func TestRankWorkBuddyEarlyBonusBeatsLaterUsedFPS(t *testing.T) {
 	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	bonusExpiry := now.Add(time.Minute)
 	expiry := now.Add(48 * time.Hour)
 	obs := []WorkBuddyObservation{
 		{
 			AuthID: "bonus-heavy.json", ObservedAt: now, PackageName: "Check-in Bonus Credits",
 			Remain: 100, Total: 100, ExpiresAt: expiry, Eligible: true,
 			Packages: []freetier.PackageCredit{
-				{Name: "Bonus Pack", Remain: 99999, Total: 99999, ExpiresAt: now.Add(time.Minute)},
+				{Name: "Bonus Pack", Remain: 99999, Total: 99999, ExpiresAt: bonusExpiry},
 				{Name: "Check-in Bonus Credits", Remain: 100, Total: 100, ExpiresAt: expiry},
 			},
 		},
@@ -88,16 +117,91 @@ func TestRankWorkBuddyIgnoresHugeBonusPackForUsedFPS(t *testing.T) {
 			},
 		},
 	}
-	ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, true)
-	if len(ranked) != 2 {
-		t.Fatalf("ranked = %+v", ranked)
+	for _, preferUsed := range []bool{true, false} {
+		ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, preferUsed)
+		if len(ranked) != 2 {
+			t.Fatalf("ranked = %+v", ranked)
+		}
+		if ranked[0].Observation.AuthID != "bonus-heavy.json" || ranked[0].FillFirst != 100 || !ranked[0].Eligible ||
+			ranked[0].Used || ranked[0].Observation.PackageName != "Bonus Pack" ||
+			ranked[0].Observation.Remain != 99999 || !ranked[0].Observation.ExpiresAt.Equal(bonusExpiry) {
+			t.Fatalf("preferUsed=%v row 1 = %+v, want unused early Bonus Pack fill-first 100", preferUsed, ranked[0])
+		}
+		if ranked[1].Observation.AuthID != "used-fps.json" || ranked[1].FillFirst != 99 || !ranked[1].Used ||
+			ranked[1].Observation.PackageName != "Free Plan Subscription" {
+			t.Fatalf("preferUsed=%v row 2 = %+v, want later used FPS fill-first 99", preferUsed, ranked[1])
+		}
 	}
-	if ranked[0].Observation.AuthID != "used-fps.json" || ranked[0].FillFirst != 100 || !ranked[0].Eligible {
-		t.Fatalf("row 1 = %+v, want used FPS fill-first 100 despite huge Bonus Pack", ranked[0])
+}
+
+func TestWorkBuddyAccountRankOrderExpiryThenPreferUsedThenPrefThenPriority(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	early := now.Add(time.Hour)
+	same := now.Add(2 * time.Hour)
+	row := func(id, name string, remain, total float64, exp time.Time, prio int) WorkBuddyObservation {
+		return WorkBuddyObservation{
+			AuthID: id, ObservedAt: now, PackageName: name, Remain: remain, Total: total,
+			ExpiresAt: exp, Eligible: true, Priority: prio,
+			Packages: []freetier.PackageCredit{{Name: name, Remain: remain, Total: total, ExpiresAt: exp}},
+		}
 	}
-	if ranked[1].Observation.AuthID != "bonus-heavy.json" || ranked[1].FillFirst != 99 {
-		t.Fatalf("row 2 = %+v, want unused Check-in fill-first 99", ranked[1])
+	assertOrder := func(t *testing.T, obs []WorkBuddyObservation, preferUsed bool, want ...string) {
+		t.Helper()
+		ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, preferUsed)
+		if len(ranked) != len(want) {
+			t.Fatalf("ranked len = %d, want %d: %+v", len(ranked), len(want), ranked)
+		}
+		for i, id := range want {
+			if ranked[i].Observation.AuthID != id || ranked[i].FillFirst != router.FillFirstPriorityBase-i {
+				t.Fatalf("preferUsed=%v rank[%d] = %+v, want id %s fill-first %d", preferUsed, i, ranked[i], id, router.FillFirstPriorityBase-i)
+			}
+		}
 	}
+
+	t.Run("earliest expiry beats prefer_used pref and host priority", func(t *testing.T) {
+		obs := []WorkBuddyObservation{
+			row("early-unused-bonus.json", "Bonus Pack", 100, 100, early, 1),
+			row("later-used-fps.json", "Free Plan Subscription", 10, 100, same, 999),
+		}
+		assertOrder(t, obs, true, "early-unused-bonus.json", "later-used-fps.json")
+		assertOrder(t, obs, false, "early-unused-bonus.json", "later-used-fps.json")
+	})
+
+	t.Run("prefer_used breaks equal-expiry ties only when enabled", func(t *testing.T) {
+		obs := []WorkBuddyObservation{
+			row("unused-fps.json", "Free Plan Subscription", 100, 100, same, 99),
+			row("used-bonus.json", "Bonus Pack", 20, 100, same, 1),
+		}
+		assertOrder(t, obs, true, "used-bonus.json", "unused-fps.json")
+		assertOrder(t, obs, false, "unused-fps.json", "used-bonus.json")
+	})
+
+	t.Run("name pref at equal expiry beats host priority when usedness ties", func(t *testing.T) {
+		obs := []WorkBuddyObservation{
+			row("bonus-used.json", "Bonus Pack", 5, 100, same, 99),
+			row("checkin-used.json", "Check-in Bonus Credits", 10, 100, same, 80),
+			row("fps-used.json", "Free Plan Subscription", 40, 100, same, 1),
+			row("bonus-unused.json", "Bonus Pack", 100, 100, same, 99),
+			row("checkin-unused.json", "Check-in Bonus Credits", 100, 100, same, 1),
+		}
+		// Used rows group first under prefer_used; name pref then priority then ID order each group.
+		assertOrder(t, obs, true,
+			"fps-used.json", "checkin-used.json", "bonus-used.json",
+			"checkin-unused.json", "bonus-unused.json")
+		// Without prefer_used, name pref groups first; priority desc then ID asc order within each name.
+		assertOrder(t, obs, false,
+			"fps-used.json", "checkin-used.json", "checkin-unused.json",
+			"bonus-unused.json", "bonus-used.json")
+	})
+
+	t.Run("host priority desc then stable id after all package keys", func(t *testing.T) {
+		obs := []WorkBuddyObservation{
+			row("b.json", "Free Plan Subscription", 40, 100, same, 50),
+			row("a.json", "Free Plan Subscription", 40, 100, same, 50),
+			row("c.json", "Free Plan Subscription", 40, 100, same, 80),
+		}
+		assertOrder(t, obs, true, "c.json", "a.json", "b.json")
+	})
 }
 
 func TestWorkBuddyConsolePackagesAlwaysThreeBars(t *testing.T) {
@@ -157,8 +261,8 @@ func TestWorkBuddyConsolePackagesSumsSameNameRemain(t *testing.T) {
 	if !ok || pkg.Name != "Check-in Bonus Credits" || pkg.Remain != 5 || pkg.Total != 25 {
 		t.Fatalf("rank package = %+v %v, want sooner cycle Check-in 5/25", pkg, ok)
 	}
-	if got := workBuddyQualifyingPackages(obs.Packages, now); len(got) != 2 {
-		t.Fatalf("qualifying = %+v, want both Check-in rows with Remain>0", got)
+	if got := workBuddyQualifyingPackages(obs.Packages, now); len(got) != 4 {
+		t.Fatalf("qualifying = %+v, want both positive Check-in and both positive Bonus Pack rows (FPS 0 excluded)", got)
 	}
 }
 
@@ -488,6 +592,48 @@ func TestWorkBuddyQualifiesFalseForStaleAndError(t *testing.T) {
 	}
 	if ranked[1].Eligible || ranked[2].Eligible {
 		t.Fatalf("stale/error ranked eligible: %+v", ranked)
+	}
+}
+
+func TestWorkBuddyRankPackageBonusQualifyingFilterAndFallback(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	firstExp := now.Add(2 * time.Hour)
+	secondExp := now.Add(4 * time.Hour)
+	pkgs := []freetier.PackageCredit{
+		{Name: "Bonus Pack", Remain: 0, Total: 100, ExpiresAt: now.Add(time.Minute)},
+		{Name: "Bonus Pack", Remain: -5, Total: 100, ExpiresAt: now.Add(time.Minute)},
+		{Name: "Bonus Pack", Remain: math.NaN(), Total: 100, ExpiresAt: now.Add(time.Minute)},
+		{Name: "Bonus Pack", Remain: math.Inf(1), Total: 100, ExpiresAt: now.Add(time.Minute)},
+		{Name: "Bonus Pack", Remain: math.Inf(-1), Total: 100, ExpiresAt: now.Add(time.Minute)},
+		{Name: "Bonus Pack", Remain: 50, Total: 100, ExpiresAt: time.Time{}},
+		{Name: "Bonus Pack", Remain: 50, Total: 100, ExpiresAt: now},
+		{Name: "Bonus Pack", Remain: 50, Total: 100, ExpiresAt: now.Add(-time.Second)},
+		{Name: "Bonus Pack", Remain: 12, Total: 40, ExpiresAt: firstExp},
+		{Name: "Bonus Pack", Remain: 100, Total: 100, ExpiresAt: secondExp},
+	}
+	if got := workBuddyQualifyingPackages(pkgs, now); len(got) != 2 {
+		t.Fatalf("qualifying = %+v, want only the 2 positive finite future Bonus rows", got)
+	}
+	pkg, ok := workBuddyRankPackage(pkgs, now)
+	if !ok || pkg.Remain != 12 || pkg.Total != 40 || !pkg.ExpiresAt.Equal(firstExp) || !workBuddyPackageUsed(pkg) {
+		t.Fatalf("initial rank package = %+v %v, want first Bonus 12/40 used", pkg, ok)
+	}
+	pkg, ok = workBuddyRankPackage(pkgs, now.Add(3*time.Hour))
+	if !ok || pkg.Remain != 100 || pkg.Total != 100 || !pkg.ExpiresAt.Equal(secondExp) || workBuddyPackageUsed(pkg) {
+		t.Fatalf("after first Bonus expiry rank package = %+v %v, want second Bonus 100/100 unused", pkg, ok)
+	}
+
+	onlyInvalid := pkgs[:8]
+	if _, ok := workBuddyRankPackage(onlyInvalid, now); ok {
+		t.Fatal("only non-qualifying Bonus rows must not rank eligible")
+	}
+	fallback, ok := workBuddyDisplayPackage(onlyInvalid, now)
+	if ok || fallback.Name != "Bonus Pack" {
+		t.Fatalf("display fallback = %+v %v, want Bonus Pack row with eligible=false", fallback, ok)
+	}
+	obs := workBuddyObservationFromPackages("bonus-empty.json", now, onlyInvalid, 1)
+	if obs.Eligible || obs.Qualifies(now, router.DefaultMaxAge) {
+		t.Fatalf("observation from non-qualifying Bonus rows must be ineligible: %+v", obs)
 	}
 }
 

@@ -99,14 +99,15 @@ type WorkBuddyObservation struct {
 
 var errWorkBuddyProbeFailed = errors.New("probe failed")
 
-// Qualifies reports whether this observation is still pick-eligible at now: a remaining
-// qualifying package with a future expiry, observed within maxAge. Stale overlays and
-// fetch-error stubs never qualify, even when last Remain is still positive.
+// Qualifies reports whether this observation is still pick-eligible at now: a named
+// qualifying package with positive finite Remain and a future expiry, observed within
+// maxAge. Stale overlays and fetch-error stubs never qualify, even when last Remain is
+// still positive.
 func (o WorkBuddyObservation) Qualifies(now time.Time, maxAge time.Duration) bool {
 	if !workBuddyThisCycleSuccess(o) {
 		return false
 	}
-	if !o.Eligible || o.Remain <= 0 || math.IsNaN(o.Remain) || o.ExpiresAt.IsZero() || !o.ExpiresAt.After(now) {
+	if !o.Eligible || !workBuddyTargetPackage(o.PackageName) || o.Remain <= 0 || math.IsNaN(o.Remain) || math.IsInf(o.Remain, 0) || o.ExpiresAt.IsZero() || !o.ExpiresAt.After(now) {
 		return false
 	}
 	if o.ObservedAt.IsZero() {
@@ -347,7 +348,7 @@ func listWorkBuddyGlobalCredentials(ctx context.Context, client *host.Client) ([
 
 func workBuddyTargetPackage(name string) bool {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "free plan subscription", "check-in bonus credits":
+	case "free plan subscription", "check-in bonus credits", "bonus pack":
 		return true
 	default:
 		return false
@@ -355,7 +356,7 @@ func workBuddyTargetPackage(name string) bool {
 }
 
 func workBuddyConsolePackage(name string) bool {
-	return workBuddyTargetPackage(name) || strings.EqualFold(strings.TrimSpace(name), "Bonus Pack")
+	return workBuddyTargetPackage(name)
 }
 
 func workBuddyTargetExpiries(packages []freetier.PackageCredit, now time.Time) []time.Time {

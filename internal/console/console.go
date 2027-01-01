@@ -398,8 +398,8 @@ type WorkBuddyAccountView struct {
 // CycleCapacitySize is missing or <= 0. Present is false when the name is
 // missing, any same-name row is incomplete (including cycle size > 0 with
 // missing remain), or none are display-present; missing is distinct from a
-// verified empty remain of 0. Bonus Pack is display-only and never a ranking
-// target. The ranking package is still remain / remaining_percent on
+// verified empty remain of 0. All three named packages participate in expiry-first
+// ranking. The selected package is remain / remaining_percent on
 // WorkBuddyAccountView.
 type WorkBuddyPackageView struct {
 	Name         string     `json:"name"`
@@ -874,11 +874,10 @@ func workBuddyPackageViews(obs probe.WorkBuddyObservation) []WorkBuddyPackageVie
 	out := make([]WorkBuddyPackageView, 0, len(packages))
 	for _, pkg := range packages {
 		view := WorkBuddyPackageView{
-			Name:        pkg.Name,
-			Remain:      pkg.Remain,
-			Total:       pkg.Total,
-			Present:     pkg.CapacityPresent,
-			DisplayOnly: workBuddyPackageDisplayOnly(pkg.Name),
+			Name:    pkg.Name,
+			Remain:  pkg.Remain,
+			Total:   pkg.Total,
+			Present: pkg.CapacityPresent,
 		}
 		if pkg.CapacityPresent {
 			view.RemainingPct = probe.WorkBuddyRemainingPercent(pkg.Remain, pkg.Total)
@@ -890,10 +889,6 @@ func workBuddyPackageViews(obs probe.WorkBuddyObservation) []WorkBuddyPackageVie
 		out = append(out, view)
 	}
 	return out
-}
-
-func workBuddyPackageDisplayOnly(name string) bool {
-	return strings.EqualFold(strings.TrimSpace(name), "Bonus Pack")
 }
 
 func workBuddyPackageShort(name string) string {
