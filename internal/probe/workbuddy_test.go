@@ -481,9 +481,9 @@ func TestWorkBuddyObservationRanksBonusPackAndKeepsConsoleRows(t *testing.T) {
 	bonusExp := now.Add(time.Hour)
 	fpsExp := now.Add(2 * time.Hour)
 	obs := workBuddyObservationFromPackages("wb.json", now, []freetier.PackageCredit{
-		{Name: "Free Plan Subscription", Remain: 10, Total: 500, ExpiresAt: fpsExp},
+		wbCap("Free Plan Subscription", 10, 500, 10, 500, fpsExp),
 		{Name: "Other Pack", Remain: 9, Total: 9, ExpiresAt: now.Add(time.Minute)},
-		{Name: "Bonus Pack", Remain: 80, Total: 100, ExpiresAt: bonusExp},
+		wbCap("Bonus Pack", 80, 100, 80, 100, bonusExp),
 	}, 1)
 	if !workBuddyTargetPackage("Bonus Pack") || !workBuddyTargetPackage(" bonus pack ") {
 		t.Fatal("Bonus Pack must be a ranking target (case/trim)")
