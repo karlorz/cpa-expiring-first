@@ -39,6 +39,10 @@ METER_URL = "https://www.workbuddy.ai/billing/meter/get-user-resource"
 METER_URL_V2 = "https://www.workbuddy.ai/v2/billing/meter/get-user-resource"
 ALLOWED_METER_URLS = frozenset({METER_URL, METER_URL_V2})
 
+TARGET_PACKAGE_NAMES = frozenset(
+    {"free plan subscription", "check-in bonus credits", "bonus pack"}
+)
+
 EARLY_ID = "workbuddyglobal-early.json"
 EARLY_INDEX = "idx-wb-early"
 LATER_ID = "workbuddyglobal-later.json"
@@ -131,6 +135,32 @@ def package_entry(name, size, remain, cycle_end):
         "CycleCapacityRemain": remain,
         "CycleCapacityUsed": used,
     }
+
+
+def positive_target_rows(accounts, now):
+    """Mirror qualifying ranking rows: named target, positive finite Remain, future expiry."""
+    out = []
+    for row in accounts:
+        name = str(row.get("PackageName", "")).strip().lower()
+        if name not in TARGET_PACKAGE_NAMES:
+            continue
+        cycle_size = row.get("CycleCapacitySize") or 0
+        if cycle_size > 0:
+            remain = row.get("CycleCapacityRemain") or 0
+        else:
+            remain = row.get("CapacityRemain") or 0
+        if not isinstance(remain, (int, float)) or isinstance(remain, bool) or remain <= 0:
+            continue
+        raw_end = row.get("CycleEndTime") or ""
+        if not raw_end:
+            continue
+        try:
+            expires_at = datetime.strptime(raw_end, CYCLE_FORMAT).replace(tzinfo=CST)
+        except ValueError:
+            continue
+        if expires_at > now:
+            out.append(row)
+    return out
 
 
 def credential_doc(vendor, realm, domain, token, uid):
@@ -292,23 +322,32 @@ class FakeHost:
 
     def meter_accounts(self, auth_index):
         if self.zero_target_mode:
-            # Target packages have zero credits; only the non-target Bonus Pack is
-            # still positive, which must not make either account eligible.
-            return [
+            # All three named packages (Bonus Pack included) have zero remaining
+            # credits, so no row qualifies even with a future expiry.
+            accounts = [
                 package_entry("Free Plan Subscription", 500, 0, self.cycle_end(48)),
                 package_entry("Check-in Bonus Credits", 400, 0, self.cycle_end(120)),
+                package_entry("Bonus Pack", 200, 0, self.cycle_end(6)),
+            ]
+            assert not positive_target_rows(accounts, self.base_time), (
+                f"zero_target fixture unexpectedly has qualifying rows: {accounts}"
+            )
+            return accounts
+        if auth_index == EARLY_INDEX:
+            # Early account's ranking row is the positive 6h Bonus Pack (the 1h
+            # Bonus Pack has zero credits). Its 48h FPS would lose to later's 24h
+            # Check-in, so early only wins when Bonus Pack participates.
+            return [
+                package_entry("Bonus Pack", 100, 0, self.cycle_end(1)),
+                package_entry("Free Plan Subscription", 500, 300, self.cycle_end(48)),
                 package_entry("Bonus Pack", 200, 200, self.cycle_end(6)),
             ]
-        if auth_index == EARLY_INDEX:
-            return [
-                package_entry("Free Plan Subscription", 500, 300, self.cycle_end(48)),
-            ]
-        # Later target expiry is 120h. A Bonus Pack expiring at 6h and a zero-credit
-        # target package expiring at 2h both expire before early's 48h target and
-        # must be ignored when ranking target expiry.
+        # Later account: the 2h zero-credit FPS is ignored; earliest positive row is
+        # Check-in at 24h (earlier than its own 72h Bonus Pack and earlier than early's
+        # 48h FPS, but later than early's 6h Bonus Pack). Later also has higher host priority.
         return [
-            package_entry("Check-in Bonus Credits", 400, 250, self.cycle_end(120)),
-            package_entry("Bonus Pack", 200, 200, self.cycle_end(6)),
+            package_entry("Check-in Bonus Credits", 400, 250, self.cycle_end(24)),
+            package_entry("Bonus Pack", 200, 200, self.cycle_end(72)),
             package_entry("Free Plan Subscription", 300, 0, self.cycle_end(2)),
         ]
 
@@ -644,17 +683,39 @@ def run_checks(client, fixture, tmpdir):
     )
     baseline_http = fixture.http_call_count()
 
-    # Earliest eligible target is picked even though its host priority is lower.
+    # Early's 6h Bonus Pack beats later's 24h Check-in (and higher host priority).
     assert_picked(
-        "earliest target beats higher host priority (later first in list)",
+        "early Bonus Pack beats later Check-in and higher host priority (later first in list)",
         client.pick([later_c(), early_c()]),
         EARLY_ID,
     )
     assert_picked(
-        "earliest target beats higher host priority (early first in list)",
+        "early Bonus Pack beats later Check-in and higher host priority (early first in list)",
         client.pick([early_c(), later_c()]),
         EARLY_ID,
     )
+
+    # Published view and next-pick ranking agree on the 6h Bonus row (200/200),
+    # while the Bonus bar keeps the SUM of both display-present Bonus rows (200/300).
+    status, normal_view = client.management("GET", DATA_PATH, b"")
+    assert status == 200 and isinstance(normal_view, dict), (
+        f"data route failed in normal mode: {status} {normal_view}"
+    )
+    wb_view = field(normal_view, "workbuddy_global", "WorkBuddyGlobal", default={}) or {}
+    assert int(field(wb_view, "eligible", "Eligible", default=-1)) == 2, wb_view
+    assert field(wb_view, "package_full", "PackageFull") == "Bonus Pack", wb_view
+    next_pick = field(wb_view, "next_pick", "NextPick", default={}) or {}
+    assert field(next_pick, "auth_id", "AuthID") == EARLY_ID, next_pick
+    assert field(next_pick, "package", "Package") == "Bonus Pack", next_pick
+    assert float(field(next_pick, "remain", "Remain", default=0)) == 200, next_pick
+    assert float(field(next_pick, "total", "Total", default=0)) == 200, next_pick
+    bars = field(next_pick, "packages", "Packages", default=[]) or []
+    assert len(bars) == 3, bars
+    bonus_bar = bars[2]
+    assert field(bonus_bar, "name", "Name") == "Bonus Pack", bonus_bar
+    assert float(field(bonus_bar, "remain", "Remain", default=-1)) == 200, bonus_bar
+    assert float(field(bonus_bar, "total", "Total", default=-1)) == 300, bonus_bar
+    assert field(bonus_bar, "present", "Present", default=False) is True, bonus_bar
 
     # Non-WorkBuddy candidate on host provider freetier is never picked.
     assert_delegated("only non-WorkBuddy candidate", client.pick([other_c()]))
@@ -692,18 +753,37 @@ def run_checks(client, fixture, tmpdir):
         "scheduler.pick triggered extra provider HTTP calls"
     )
 
-    # 3. Zero target credits (with a positive Bonus Pack) leave no eligible candidate.
+    # 3. Zero qualifying credits across all three named packages (Bonus Pack included) delegate.
     fixture.set_zero_target(True)
+    for idx in sorted(PROBE_INDICES):
+        remaining_qualifying = positive_target_rows(
+            fixture.meter_accounts(idx), fixture.base_time
+        )
+        assert not remaining_qualifying, (
+            f"zero_target mode still has positive qualifying packages for {idx}: "
+            f"{remaining_qualifying}"
+        )
     refresh_cycle(client, fixture)
     zero_http = fixture.http_call_count()
     assert_delegated(
-        "zero target credits with both candidates delegates",
+        "zero qualifying credits with both candidates delegates",
         client.pick([later_c(), early_c()]),
     )
     assert_delegated(
-        "zero target credits single candidate delegates",
+        "zero qualifying credits single later candidate delegates",
         client.pick([later_c()]),
     )
+    assert_delegated(
+        "zero qualifying credits single early candidate delegates",
+        client.pick([early_c()]),
+    )
+    status, zero_view = client.management("GET", DATA_PATH, b"")
+    assert status == 200 and isinstance(zero_view, dict), (
+        f"data route failed in zero_target mode: {status} {zero_view}"
+    )
+    zero_wb = field(zero_view, "workbuddy_global", "WorkBuddyGlobal", default={}) or {}
+    assert int(field(zero_wb, "eligible", "Eligible", default=-1)) == 0, zero_wb
+    assert field(zero_wb, "next_pick", "NextPick") is None, zero_wb
     assert fixture.http_call_count() == zero_http
 
     # Restoring positive target credits restores earliest-target pick.
@@ -744,9 +824,10 @@ def run_checks(client, fixture, tmpdir):
     print(
         "PASS WorkBuddy Global ABI: opt-in off 0 probes, enabled 2 target probes/cycle "
         f"(2 of 3 primary accounts; {total_http} total simulated meter POSTs, "
-        "0 auth saves, non-target/disabled/CN untouched); earliest target beats "
-        "priority, Bonus Pack and zero target credits ignored, delegates when "
-        "off/no eligible/non-WB/mixed; all I/O via ctypes callbacks, no traffic"
+        "0 auth saves, non-target/disabled/CN untouched); positive early Bonus Pack "
+        "drives earliest-expiry pick over later Check-in and higher host priority, "
+        "zero rows ignored, bar SUMs preserved, zero qualifying credits including "
+        "Bonus delegate, off/non-WB/mixed delegate; all I/O via ctypes callbacks, no traffic"
     )
 
 

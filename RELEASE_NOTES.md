@@ -1,3 +1,8 @@
+## v0.3.47
+
+- WorkBuddy Global expiry-first includes Bonus Pack by default. Accounts are ranked by their earliest positive, unexpired package row across Bonus Pack, Free Plan Subscription, and Check-in Bonus Credits. Expiry takes precedence over prefer-used and package-type preferences; those break equal-expiry ties. Direct picks, displayed next pick, and fill-first priority integers use the same ranking.
+- Bonus Pack is a ranking package on the console. Exhausted, expired, missing-expiry, stale, and failed observations remain ineligible; another positive package on the account can still qualify. Existing opt-out and serial 600ms usage-fetch pacing remain available.
+
 ## v0.3.46
 
 - WorkBuddy Global usage fetch is same-vendor serial with a 600ms gap, matching FreeTier 2API `batchAccountGap` / `runGroupedBatch`, so a six-account cycle does not burst into WorkBuddy WAF HTTP 429. Other providers keep `maxConcurrentProbes = 4`. A 429 stays a transient fetch error: the catalog row is kept, last success overlays as stale, and this cycle does not retry the billing POST.

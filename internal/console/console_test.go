@@ -1365,7 +1365,7 @@ func TestStatusViewWorkBuddyRemainingBarsIncludeBonusPack(t *testing.T) {
 	if wb.Accounts[0].Packages[2].RemainingPct != 80 || wb.Accounts[0].Packages[2].Total != 100 {
 		t.Fatalf("Bonus Pack bar = %+v, want remain 80 total 100", wb.Accounts[0].Packages[2])
 	}
-	if !wb.Accounts[0].Packages[2].DisplayOnly || wb.Accounts[0].Packages[0].DisplayOnly {
+	if wb.Accounts[0].Packages[2].DisplayOnly || wb.Accounts[0].Packages[0].DisplayOnly {
 		t.Fatalf("display_only = FPS %+v Bonus %+v", wb.Accounts[0].Packages[0], wb.Accounts[0].Packages[2])
 	}
 	if !wb.Accounts[0].Packages[0].Present || !wb.Accounts[0].Packages[2].Present || wb.Accounts[0].Packages[1].Present {
@@ -1383,7 +1383,7 @@ func TestStatusViewWorkBuddyRemainingBarsIncludeBonusPack(t *testing.T) {
 	if !strings.Contains(body, `"packages"`) || !strings.Contains(body, `"Bonus Pack"`) || !strings.Contains(body, `"remain":80`) {
 		t.Fatalf("/data missing remaining bars: %s", resp.Body)
 	}
-	if !strings.Contains(body, `"display_only":true`) || !strings.Contains(body, `"present":false`) {
+	if !strings.Contains(body, `"display_only":false`) || !strings.Contains(body, `"present":false`) {
 		t.Fatalf("/data missing present/display_only: %s", resp.Body)
 	}
 
@@ -1427,8 +1427,8 @@ func TestStatusViewWorkBuddyAbsentBonusPackIsNotZeroPercent(t *testing.T) {
 	}
 	assertRemainingBars(t, wb.Accounts[0].Packages, 395, 0, 0)
 	bonus := wb.Accounts[0].Packages[2]
-	if bonus.Name != "Bonus Pack" || bonus.Present || bonus.Total != 0 || bonus.RemainingPct != 0 || !bonus.DisplayOnly {
-		t.Fatalf("absent Bonus Pack bar = %+v, want present=false display_only without invented total", bonus)
+	if bonus.Name != "Bonus Pack" || bonus.Present || bonus.Total != 0 || bonus.RemainingPct != 0 || bonus.DisplayOnly {
+		t.Fatalf("absent Bonus Pack bar = %+v, want present=false without invented total", bonus)
 	}
 	if wb.Accounts[0].Packages[1].Present {
 		t.Fatalf("absent Check-in marked present: %+v", wb.Accounts[0].Packages[1])
@@ -1651,8 +1651,8 @@ func TestStatusViewWorkBuddyDisplaySourceSelection(t *testing.T) {
 	if case1.Remain != 79 || case1.Total != 100 || case1.FillFirst != 100 {
 		t.Fatalf("case 1 ranking = %+v, want 79/100 fill-first 100", case1)
 	}
-	if !case1.Packages[2].Present || case1.Packages[2].Remain != 450 || case1.Packages[2].Total != 480 || !case1.Packages[2].DisplayOnly {
-		t.Fatalf("Bonus Pack Remaining = %+v, want display-only 450/480", case1.Packages[2])
+	if !case1.Packages[2].Present || case1.Packages[2].Remain != 450 || case1.Packages[2].Total != 480 || case1.Packages[2].DisplayOnly {
+		t.Fatalf("Bonus Pack Remaining = %+v, want ranking-eligible Bonus Pack 450/480", case1.Packages[2])
 	}
 	case2 := byID["cycle-size-only-cap.json"]
 	if case2.Packages[0].Present || case2.Packages[0].Remain != 0 || case2.Packages[0].Total != 0 {
@@ -1700,8 +1700,8 @@ func TestStatusViewWorkBuddySumsSameNameRemain(t *testing.T) {
 	if wb.NextPick == nil || wb.NextPick.AuthID != "used-checkin.json" || wb.Accounts[0].FillFirst != 100 {
 		t.Fatalf("next pick = %+v, want cycle-remaining Check-in fill-first 100", wb.NextPick)
 	}
-	if wb.Accounts[1].AuthID != "used-fps.json" || wb.Accounts[1].Eligible || wb.Accounts[1].FillFirst != 0 {
-		t.Fatalf("second = %+v, want cycle-exhausted FPS fill-first 0", wb.Accounts[1])
+	if wb.Accounts[1].AuthID != "used-fps.json" || !wb.Accounts[1].Eligible || wb.Accounts[1].FillFirst != 99 || wb.Accounts[1].Package != "Bonus Pack" {
+		t.Fatalf("second = %+v, want remaining Bonus Pack fill-first 99", wb.Accounts[1])
 	}
 	if wb.Accounts[1].Packages[0].Remain != 0 || wb.Accounts[1].Packages[0].Total != 25 || !wb.Accounts[1].Packages[0].Present {
 		t.Fatalf("exhausted FPS Remaining = %+v, want ranking 0/25 present", wb.Accounts[1].Packages[0])
@@ -1902,5 +1902,25 @@ func TestStatusViewWorkBuddyStaleErrorKPIAndPills(t *testing.T) {
 		if strings.Contains(strings.ToLower(row.AuthID), "stale") || row.Provider == "workbuddyglobal" {
 			t.Fatalf("WorkBuddy leaked into combined_accounts: %+v", row)
 		}
+	}
+}
+
+func TestStatusViewWorkBuddyBonusExpiryLeadsByDefault(t *testing.T) {
+	handler, sources := newTestHandler()
+	early := now.Add(time.Hour)
+	later := now.Add(48 * time.Hour)
+	sources.workbuddyObs = []probe.WorkBuddyObservation{
+		{AuthID: "used-fps.json", ObservedAt: now, PackageName: "Free Plan Subscription", Remain: 10, Total: 100, ExpiresAt: later, Eligible: true, Packages: []freetier.PackageCredit{wbCap("Free Plan Subscription", 10, 100, 10, 100, later)}},
+		{AuthID: "bonus.json", ObservedAt: now, PackageName: "Free Plan Subscription", Remain: 100, Total: 100, ExpiresAt: later, Eligible: true, Packages: []freetier.PackageCredit{wbCap("Free Plan Subscription", 100, 100, 100, 100, later), wbCap("Bonus Pack", 30, 30, 30, 30, early)}},
+	}
+	wb := handler.statusView(context.Background()).WorkBuddyGlobal
+	if !wb.Enabled || wb.NextPick == nil || wb.NextPick.AuthID != "bonus.json" || wb.NextPick.Package != "Bonus Pack" || wb.NextPick.FillFirst != 100 || wb.NextPick.ExpiresAt == nil || !wb.NextPick.ExpiresAt.Equal(early) {
+		t.Fatalf("default Bonus Pack next pick = %+v", wb)
+	}
+	if wb.NextPick.Packages[2].DisplayOnly || !wb.NextPick.Packages[2].Present {
+		t.Fatalf("Bonus Pack bar must participate in ranking: %+v", wb.NextPick.Packages[2])
+	}
+	if strings.Contains(StatusHTML, "name.toLowerCase() === 'bonus pack'") || strings.Contains(StatusHTML, "Bonus Pack</strong> (display only)") {
+		t.Fatal("console still forces Bonus Pack to display only")
 	}
 }

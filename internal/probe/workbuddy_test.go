@@ -205,6 +205,24 @@ func wbObsByID(t *testing.T, worker *Worker) map[string]WorkBuddyObservation {
 	return byID
 }
 
+func wbSavedPriorities(t *testing.T, fake *wbFakeHost) map[string]int {
+	t.Helper()
+	saved := map[string]int{}
+	for _, name := range fake.savedNames() {
+		raw := fake.savedJSON[name]
+		var doc map[string]json.RawMessage
+		if errUnmarshal := json.Unmarshal(raw, &doc); errUnmarshal != nil {
+			t.Fatalf("saved %s: %v", name, errUnmarshal)
+		}
+		var priority int
+		if errPri := json.Unmarshal(doc["priority"], &priority); errPri != nil {
+			t.Fatalf("priority in %s: %v", name, errPri)
+		}
+		saved[name] = priority
+	}
+	return saved
+}
+
 func TestWorkBuddyVendorIdentityAndSafeEndpointRouting(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	end := now.Add(48 * time.Hour)
@@ -411,7 +429,13 @@ func TestWorkBuddyTargetExpiryRules(t *testing.T) {
 		t.Fatal("nil packages must not qualify")
 	}
 	pkgs := []freetier.PackageCredit{
-		{Name: "Bonus Pack", Remain: 999, ExpiresAt: now.Add(time.Minute)},
+		{Name: "Bonus Pack", Remain: 0, ExpiresAt: now.Add(time.Minute)},
+		{Name: "Bonus Pack", Remain: -3, ExpiresAt: now.Add(2 * time.Minute)},
+		{Name: "Bonus Pack", Remain: math.NaN(), ExpiresAt: now.Add(2 * time.Minute)},
+		{Name: "Bonus Pack", Remain: math.Inf(1), ExpiresAt: now.Add(2 * time.Minute)},
+		{Name: " bonus pack ", Remain: 50, ExpiresAt: time.Time{}},
+		{Name: "Bonus Pack", Remain: 50, ExpiresAt: now},
+		{Name: "Bonus Pack", Remain: 50, ExpiresAt: now.Add(-time.Second)},
 		{Name: "Free Plan Subscription Pack", Remain: 50, ExpiresAt: now.Add(time.Minute)},
 		{Name: "Free  Plan Subscription", Remain: 50, ExpiresAt: now.Add(time.Minute)},
 		{Name: "Checkin Bonus Credits", Remain: 50, ExpiresAt: now.Add(time.Minute)},
@@ -419,7 +443,7 @@ func TestWorkBuddyTargetExpiryRules(t *testing.T) {
 		{Name: "Free Plan Subscription", Remain: -3, ExpiresAt: now.Add(2 * time.Minute)},
 		{Name: "Free Plan Subscription", Remain: math.NaN(), ExpiresAt: now.Add(2 * time.Minute)},
 		{Name: "Check-in Bonus Credits", Remain: 20, ExpiresAt: time.Time{}},
-		{Name: "Check-in Bonus Credits", Remain: 20, ExpiresAt: now}, // equal to now is not future
+		{Name: "Check-in Bonus Credits", Remain: 20, ExpiresAt: now},
 		{Name: "Check-in Bonus Credits", Remain: 20, ExpiresAt: now.Add(-time.Second)},
 	}
 	if got := workBuddyTargetExpiries(pkgs, now); len(got) != 0 {
@@ -428,34 +452,50 @@ func TestWorkBuddyTargetExpiryRules(t *testing.T) {
 	pkgs = append(pkgs,
 		freetier.PackageCredit{Name: " FREE PLAN SUBSCRIPTION ", Remain: 10, ExpiresAt: now.Add(10 * time.Hour)},
 		freetier.PackageCredit{Name: "check-in bonus credits", Remain: 5, ExpiresAt: now.Add(3 * time.Hour)},
+		freetier.PackageCredit{Name: " bonus pack ", Remain: 12, ExpiresAt: now.Add(90 * time.Minute)},
+		freetier.PackageCredit{Name: "BONUS PACK", Remain: 8, ExpiresAt: now.Add(5 * time.Hour)},
 	)
 	expiries := workBuddyTargetExpiries(pkgs, now)
-	if got := earliestWorkBuddyExpiry(expiries, now); !got.Equal(now.Add(3 * time.Hour)) {
-		t.Fatalf("minimum future expiry among named packs = %s; want %s", got, now.Add(3*time.Hour))
+	if len(expiries) != 4 {
+		t.Fatalf("qualifying expiries = %v, want 4 across all three named packs", expiries)
 	}
-	if got := earliestWorkBuddyExpiry(expiries, now.Add(4*time.Hour)); !got.Equal(now.Add(10 * time.Hour)) {
-		t.Fatalf("expiry after the first pack ends = %s; want %s", got, now.Add(10*time.Hour))
+	if got := earliestWorkBuddyExpiry(expiries, now); !got.Equal(now.Add(90 * time.Minute)) {
+		t.Fatalf("minimum future expiry among named packs = %s; want Bonus Pack %s", got, now.Add(90*time.Minute))
+	}
+	if got := earliestWorkBuddyExpiry(expiries, now.Add(2*time.Hour)); !got.Equal(now.Add(3 * time.Hour)) {
+		t.Fatalf("expiry after Bonus Pack ends = %s; want %s", got, now.Add(3*time.Hour))
+	}
+	if got := earliestWorkBuddyExpiry(expiries, now.Add(4*time.Hour)); !got.Equal(now.Add(5 * time.Hour)) {
+		t.Fatalf("expiry after Check-in ends = %s; want second Bonus Pack %s", got, now.Add(5*time.Hour))
+	}
+	if got := earliestWorkBuddyExpiry(expiries, now.Add(6*time.Hour)); !got.Equal(now.Add(10 * time.Hour)) {
+		t.Fatalf("expiry after second Bonus Pack ends = %s; want FPS %s", got, now.Add(10*time.Hour))
 	}
 	if got := earliestWorkBuddyExpiry(expiries, now.Add(10*time.Hour)); !got.IsZero() {
 		t.Fatalf("all packs expired, got %s", got)
 	}
 }
 
-func TestWorkBuddyObservationKeepsBonusPackForConsole(t *testing.T) {
+func TestWorkBuddyObservationRanksBonusPackAndKeepsConsoleRows(t *testing.T) {
 	now := time.Date(2027, 1, 10, 12, 0, 0, 0, time.UTC)
+	bonusExp := now.Add(time.Hour)
+	fpsExp := now.Add(2 * time.Hour)
 	obs := workBuddyObservationFromPackages("wb.json", now, []freetier.PackageCredit{
-		{Name: "Bonus Pack", Remain: 80, Total: 100, ExpiresAt: now.Add(time.Hour)},
-		{Name: "Other Pack", Remain: 9, Total: 9, ExpiresAt: now.Add(time.Hour)},
-		{Name: "Free Plan Subscription", Remain: 10, Total: 500, ExpiresAt: now.Add(2 * time.Hour)},
+		wbCap("Free Plan Subscription", 10, 500, 10, 500, fpsExp),
+		{Name: "Other Pack", Remain: 9, Total: 9, ExpiresAt: now.Add(time.Minute)},
+		wbCap("Bonus Pack", 80, 100, 80, 100, bonusExp),
 	}, 1)
-	if workBuddyTargetPackage("Bonus Pack") {
-		t.Fatal("Bonus Pack must not be a ranking target")
+	if !workBuddyTargetPackage("Bonus Pack") || !workBuddyTargetPackage(" bonus pack ") {
+		t.Fatal("Bonus Pack must be a ranking target (case/trim)")
 	}
 	if !workBuddyConsolePackage(" Bonus Pack ") || !workBuddyConsolePackage("bonus pack") {
 		t.Fatal("Bonus Pack must be a console package")
 	}
-	if obs.PackageName != "Free Plan Subscription" || !obs.Eligible || obs.Remain != 10 {
-		t.Fatalf("ranking package = %+v, want used FPS", obs)
+	if obs.PackageName != "Bonus Pack" || !obs.Eligible || obs.Remain != 80 || obs.Total != 100 || !obs.ExpiresAt.Equal(bonusExp) {
+		t.Fatalf("ranking package = %+v, want earlier Bonus Pack 80/100 at %s", obs, bonusExp)
+	}
+	if !obs.Qualifies(now, router.DefaultMaxAge) {
+		t.Fatal("Bonus Pack observation must qualify")
 	}
 	byName := map[string]freetier.PackageCredit{}
 	for _, pkg := range obs.Packages {
@@ -464,12 +504,17 @@ func TestWorkBuddyObservationKeepsBonusPackForConsole(t *testing.T) {
 	if _, ok := byName["other pack"]; ok {
 		t.Fatalf("non-console packages stored: %+v", obs.Packages)
 	}
-	bonus, okBonus := byName["bonus pack"]
-	if !okBonus || bonus.Remain != 80 || bonus.Total != 100 {
+	if bonus, okBonus := byName["bonus pack"]; !okBonus || bonus.Remain != 80 || bonus.Total != 100 {
 		t.Fatalf("Bonus Pack missing from observation packages: %+v", obs.Packages)
 	}
 	if _, okFPS := byName["free plan subscription"]; !okFPS {
 		t.Fatalf("FPS missing from observation packages: %+v", obs.Packages)
+	}
+	bars := WorkBuddyConsolePackages(obs)
+	if bars[0].Remain != 10 || bars[0].Total != 500 || !bars[0].CapacityPresent ||
+		bars[1].CapacityPresent ||
+		bars[2].Remain != 80 || bars[2].Total != 100 || !bars[2].CapacityPresent {
+		t.Fatalf("console bars = %+v, want FPS 10/500, Check-in absent, Bonus 80/100", bars)
 	}
 }
 
@@ -491,9 +536,9 @@ func TestWorkBuddyDirectPickRankingAndTies(t *testing.T) {
 		return host.HTTPResponse{StatusCode: http.StatusOK, Body: bodies[req.AuthIndex]}, nil
 	})
 
-	// Earliest expiry beats higher host priority, Bonus Pack and unused-account preference.
+	// Earliest expiry beats higher host priority and prefer_used; later Bonus Pack stays behind earlier FPS.
 	addAccount("z-late.json", 999, []map[string]any{
-		wbPack("Bonus Pack", 9999, now.Add(time.Hour)),
+		wbPack("Bonus Pack", 900, now.Add(30*time.Hour)),
 		wbPack("Free Plan Subscription", 100, now.Add(20*time.Hour)),
 	})
 	addAccount("a-soon.json", 1, []map[string]any{
@@ -574,8 +619,9 @@ func TestWorkBuddyDirectPickRankingAndTies(t *testing.T) {
 	}
 }
 
-func TestWorkBuddyPickIgnoresHugeBonusPackForUsedFPS(t *testing.T) {
+func TestWorkBuddyPickUsesEarlyBonusPackAndWritesMatchingPriority(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
+	bonusExp := now.Add(time.Minute)
 	bodies := map[string][]byte{}
 	fake := &wbFakeHost{auth: map[string]json.RawMessage{}}
 	addAccount := func(id string, packs []map[string]any) {
@@ -592,7 +638,7 @@ func TestWorkBuddyPickIgnoresHugeBonusPackForUsedFPS(t *testing.T) {
 			"PackageName": "Bonus Pack", "CapacitySize": int64(99999),
 			"CapacityRemain": int64(99999), "CapacityUsed": int64(0),
 			"CycleCapacitySize": int64(99999), "CycleCapacityRemain": int64(99999), "CycleCapacityUsed": int64(0),
-			"CycleEndTime": now.Add(time.Minute).In(wbTestCST).Format("2006-01-02 15:04:05"),
+			"CycleEndTime": bonusExp.In(wbTestCST).Format("2006-01-02 15:04:05"),
 		},
 		wbPack("Check-in Bonus Credits", 1000, now.Add(48*time.Hour)),
 	})
@@ -603,37 +649,41 @@ func TestWorkBuddyPickIgnoresHugeBonusPackForUsedFPS(t *testing.T) {
 	worker := NewWorker(router.NewMemoryQuota())
 	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nprefer_used: true\nwrite_priorities: true\n"))
 	worker.Refresh(context.Background(), fake)
-	cands := []pluginapi.SchedulerAuthCandidate{
-		{ID: "bonus-heavy.json", Provider: "freetier"},
+	usedFirst := []pluginapi.SchedulerAuthCandidate{
 		{ID: "used-fps.json", Provider: "freetier"},
+		{ID: "bonus-heavy.json", Provider: "freetier"},
 	}
-	if got, ok := worker.PickWorkBuddyGlobalExpiry(cands); !ok || got != "used-fps.json" {
-		t.Fatalf("pick = %q %v, want used FPS first despite huge Bonus Pack", got, ok)
-	}
-	obs := worker.WorkBuddyObservations()
-	byID := map[string]WorkBuddyObservation{}
-	for _, row := range obs {
-		byID[row.AuthID] = row
-	}
-	heavy := byID["bonus-heavy.json"]
-	foundBonus := false
-	for _, pkg := range heavy.Packages {
-		if strings.EqualFold(strings.TrimSpace(pkg.Name), "Bonus Pack") {
-			foundBonus = true
-			if pkg.Remain != 99999 || pkg.Total != 99999 {
-				t.Fatalf("Bonus Pack remain/total = %v/%v, want 99999", pkg.Remain, pkg.Total)
-			}
+	for _, cands := range [][]pluginapi.SchedulerAuthCandidate{
+		usedFirst,
+		{usedFirst[1], usedFirst[0]},
+	} {
+		if got, ok := worker.PickWorkBuddyGlobalExpiry(cands); !ok || got != "bonus-heavy.json" {
+			t.Fatalf("pick = %q %v, want early Bonus Pack account bonus-heavy.json", got, ok)
 		}
 	}
-	if !foundBonus {
-		t.Fatalf("Bonus Pack missing from bonus-heavy packages: %+v", heavy.Packages)
+	byID := wbObsByID(t, worker)
+	heavy := byID["bonus-heavy.json"]
+	if heavy.PackageName != "Bonus Pack" || !heavy.Eligible || heavy.Remain != 99999 || heavy.Total != 99999 || !heavy.ExpiresAt.Equal(bonusExp) {
+		t.Fatalf("bonus-heavy observation = %+v, want Bonus Pack 99999/99999 expiring %s", heavy, bonusExp)
 	}
+	if !heavy.Qualifies(now, router.DefaultMaxAge) {
+		t.Fatalf("bonus-heavy observation must qualify: %+v", heavy)
+	}
+	heavyBars := WorkBuddyConsolePackages(heavy)
+	if heavyBars[2].Remain != 99999 || heavyBars[2].Total != 99999 || !heavyBars[2].CapacityPresent ||
+		heavyBars[1].Remain != 1000 || heavyBars[1].Total != 1000 {
+		t.Fatalf("bonus-heavy console bars = %+v, want Check-in 1000/1000 and Bonus 99999/99999 sums", heavyBars)
+	}
+	fpsBars := WorkBuddyConsolePackages(byID["used-fps.json"])
+	if fpsBars[0].Remain != 40 || fpsBars[0].Total != 1000 || fpsBars[2].Remain != 1 || fpsBars[2].Total != 1000 {
+		t.Fatalf("used-fps console bars = %+v, want FPS 40/1000 and Bonus 1/1000", fpsBars)
+	}
+
+	obs := workBuddyThisCycleSuccesses(worker.WorkBuddyObservations())
 	ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, true)
-	if ranked[0].Observation.AuthID != "used-fps.json" || ranked[0].FillFirst != 100 {
-		t.Fatalf("rank = %+v, want used FPS fill-first 100", ranked[0])
-	}
-	if ranked[1].Observation.AuthID != "bonus-heavy.json" || ranked[1].FillFirst != 99 {
-		t.Fatalf("second = %+v, want unused Check-in fill-first 99", ranked[1])
+	if len(ranked) != 2 || ranked[0].Observation.AuthID != "bonus-heavy.json" || ranked[0].FillFirst != 100 || ranked[0].Used ||
+		ranked[1].Observation.AuthID != "used-fps.json" || ranked[1].FillFirst != 99 || !ranked[1].Used {
+		t.Fatalf("rank = %+v, want unused early Bonus fill-first 100 then used FPS fill-first 99", ranked)
 	}
 	saved := map[string]int{}
 	for _, name := range fake.savedNames() {
@@ -648,12 +698,12 @@ func TestWorkBuddyPickIgnoresHugeBonusPackForUsedFPS(t *testing.T) {
 		}
 		saved[name] = priority
 	}
-	if saved["used-fps.json"] != 100 || saved["bonus-heavy.json"] != 99 {
-		t.Fatalf("priority writes = %+v, want used FPS 100 then Check-in 99", saved)
+	if len(saved) != 2 || saved["bonus-heavy.json"] != 100 || saved["used-fps.json"] != 99 {
+		t.Fatalf("priority writes = %+v, want bonus-heavy 100 then used-fps 99 matching direct pick", saved)
 	}
 }
 
-func TestWorkBuddyCycleExhaustedFPSIneligibleForPicksCapacityBarShows79of100(t *testing.T) {
+func TestWorkBuddyCycleExhaustedFPSIneligibleWhenBonusEmptyCapacityBarPresent(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	end := now.Add(48 * time.Hour).In(wbTestCST).Format("2006-01-02 15:04:05")
 	bodies := map[string][]byte{}
@@ -675,7 +725,7 @@ func TestWorkBuddyCycleExhaustedFPSIneligibleForPicksCapacityBarShows79of100(t *
 		},
 		{
 			"PackageName": "Bonus Pack", "CycleEndTime": end,
-			"CapacitySize": 480, "CapacityRemain": 450,
+			"CapacitySize": 480, "CapacityRemain": 0,
 		},
 	})
 	addAccount("checkin.json", []map[string]any{
@@ -704,16 +754,19 @@ func TestWorkBuddyCycleExhaustedFPSIneligibleForPicksCapacityBarShows79of100(t *
 	if fpsBars[0].Remain != 0 || fpsBars[0].Total != 25 || !fpsBars[0].CapacityPresent {
 		t.Fatalf("FPS Remaining bar = %+v, want ranking Cycle 0/25 present", fpsBars[0])
 	}
-	if fpsBars[2].Remain != 450 || fpsBars[2].Total != 480 || !fpsBars[2].CapacityPresent {
-		t.Fatalf("Bonus Pack bar = %+v, want ranking Capacity 450/480 display-only", fpsBars[2])
+	if fpsBars[2].Remain != 0 || fpsBars[2].Total != 480 || !fpsBars[2].CapacityPresent {
+		t.Fatalf("Bonus Pack bar = %+v, want verified empty Capacity 0/480 present", fpsBars[2])
 	}
 	missing := WorkBuddyConsolePackages(byID["missing-bonus.json"])
 	if missing[2].CapacityPresent || missing[2].Remain != 0 || missing[2].Total != 0 {
 		t.Fatalf("absent Bonus Pack = %+v, want present=false not 0 percent", missing[2])
 	}
-	ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, true)
+	ranked := RankWorkBuddyObservations(workBuddyThisCycleSuccesses(obs), now, router.DefaultMaxAge, true)
 	if ranked[0].Observation.AuthID != "missing-bonus.json" || ranked[0].FillFirst != 100 || !ranked[0].Eligible {
 		t.Fatalf("row 1 = %+v, want used cycle FPS 40/100 fill-first 100", ranked[0])
+	}
+	if ranked[1].Observation.AuthID != "checkin.json" || ranked[1].FillFirst != 99 || !ranked[1].Eligible {
+		t.Fatalf("row 2 = %+v, want used cycle Check-in fill-first 99 at equal expiry", ranked[1])
 	}
 	byRank := map[string]WorkBuddyRankedAccount{}
 	for _, row := range ranked {
@@ -721,14 +774,30 @@ func TestWorkBuddyCycleExhaustedFPSIneligibleForPicksCapacityBarShows79of100(t *
 	}
 	exhausted := byRank["fps.json"]
 	if exhausted.Eligible || exhausted.FillFirst != 0 {
-		t.Fatalf("cycle-exhausted FPS = %+v, want ineligible fill-first 0", exhausted)
+		t.Fatalf("cycle-exhausted FPS and empty Bonus = %+v, want ineligible fill-first 0", exhausted)
+	}
+	for _, file := range fake.files {
+		switch file.ID {
+		case "missing-bonus.json":
+			if file.Priority != 100 {
+				t.Fatalf("missing-bonus priority = %d, want 100", file.Priority)
+			}
+		case "checkin.json":
+			if file.Priority != 99 {
+				t.Fatalf("checkin priority = %d, want 99", file.Priority)
+			}
+		case "fps.json":
+			if file.Priority != 0 || fake.saveCount() != 2 {
+				t.Fatalf("exhausted fps priority/saves = %d/%d, want 0 and only 2 writes", file.Priority, fake.saveCount())
+			}
+		}
 	}
 	if got, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{
 		{ID: "fps.json", Provider: "freetier"},
 		{ID: "checkin.json", Provider: "freetier"},
 		{ID: "missing-bonus.json", Provider: "freetier"},
-	}); !ok || got == "fps.json" {
-		t.Fatalf("pick = %q %v, want not cycle-exhausted fps.json", got, ok)
+	}); !ok || got != "missing-bonus.json" {
+		t.Fatalf("pick = %q %v, want missing-bonus.json matching priority writes", got, ok)
 	}
 	if got, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{
 		{ID: "fps.json", Provider: "freetier"},
@@ -778,8 +847,8 @@ func TestWorkBuddyDuplicateCheckinKeepsSoonerCycleForRanking(t *testing.T) {
 	if !ok || pkg.Name != "Check-in Bonus Credits" || pkg.Remain != 5 || pkg.Total != 25 {
 		t.Fatalf("rank package = %+v %v, want sooner cycle 5/25", pkg, ok)
 	}
-	if got := workBuddyQualifyingPackages(obs[0].Packages, now); len(got) != 2 {
-		t.Fatalf("qualifying = %+v, want both Check-in rows with Remain>0", got)
+	if got := workBuddyQualifyingPackages(obs[0].Packages, now); len(got) != 4 {
+		t.Fatalf("qualifying = %+v, want both positive Check-in and both positive Bonus Pack rows", got)
 	}
 	bars := WorkBuddyConsolePackages(obs[0])
 	if bars[1].Remain != 45 || bars[1].Total != 425 || !bars[1].CapacityPresent {
@@ -2412,6 +2481,566 @@ func TestWorkBuddyCatalogKeepsStaleAndErrorRows(t *testing.T) {
 		}
 		if inPick {
 			t.Fatal("removed auth stayed in pick snapshot")
+		}
+	})
+}
+
+func TestWorkBuddyBonusOnlyEligibilityDefaultAndExplicitFalse(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	bonusExp := now.Add(2 * time.Hour)
+	body := wbMeterBody(t, []map[string]any{
+		wbPack("Free Plan Subscription", 0, now.Add(time.Minute)),
+		wbPack("Other Pack", 500, now.Add(30*time.Minute)),
+		wbPack("  bOnUs PaCk  ", 75, bonusExp),
+	})
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}, serve: func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: body}, nil
+	}}
+	file, raw := wbCredentialFile("bonus-only.json", "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-bonus-only"})
+	fake.files = append(fake.files, file)
+	fake.auth[file.AuthIndex] = raw
+
+	// Omitting workbuddy_global_expiry_first keeps the default true and admits a Bonus-only account.
+	cfg := wbTestConfig(t, "write_priorities: false\nprefer_used: true\n")
+	if !cfg.WorkBuddyGlobalExpiryFirst() {
+		t.Fatal("default workbuddy_global_expiry_first must be true")
+	}
+	worker := NewWorker(router.NewMemoryQuota())
+	worker.Configure(cfg)
+	worker.Refresh(context.Background(), fake)
+
+	if got, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{{ID: "bonus-only.json", Provider: "freetier"}}); !ok || got != "bonus-only.json" {
+		t.Fatalf("default config Bonus-only direct pick = %q %v, want bonus-only.json", got, ok)
+	}
+	for _, req := range []pluginapi.SchedulerPickRequest{
+		{Provider: "freetier", Providers: []string{"freetier"}, Candidates: []pluginapi.SchedulerAuthCandidate{{ID: "bonus-only.json", Provider: "freetier"}}},
+		{Provider: "workbuddyglobal", Providers: []string{"workbuddyglobal"}, Candidates: []pluginapi.SchedulerAuthCandidate{{ID: "bonus-only.json", Provider: "workbuddyglobal"}}},
+	} {
+		if got, ok := worker.PickWorkBuddyGlobal(req); !ok || got != "bonus-only.json" {
+			t.Fatalf("Bonus-only request pick = %q %v for %+v", got, ok, req)
+		}
+	}
+	obs := wbObsByID(t, worker)["bonus-only.json"]
+	if !obs.Eligible || !strings.EqualFold(obs.PackageName, "Bonus Pack") || obs.Remain != 75 || obs.Total != 1000 || !obs.ExpiresAt.Equal(bonusExp) {
+		t.Fatalf("Bonus-only observation = %+v, want eligible Bonus Pack 75/1000 at %s", obs, bonusExp)
+	}
+	if !obs.Qualifies(now, cfg.MaxAge()) {
+		t.Fatalf("Bonus-only observation must qualify: %+v", obs)
+	}
+	ranked := RankWorkBuddyObservations(worker.WorkBuddyObservations(), now, cfg.MaxAge(), true)
+	if len(ranked) != 1 || !ranked[0].Eligible || ranked[0].FillFirst != 100 {
+		t.Fatalf("Bonus-only ranked = %+v, want eligible fill-first 100", ranked)
+	}
+	worker.mu.Lock()
+	entry, inSnapshot := worker.workbuddySnapshot["bonus-only.json"]
+	worker.mu.Unlock()
+	if !inSnapshot || len(entry.packages) != 1 || !strings.EqualFold(entry.packages[0].Name, "Bonus Pack") {
+		t.Fatalf("pick snapshot entry = %+v %v, want only the positive Bonus Pack row", entry.packages, inSnapshot)
+	}
+
+	// Explicit false disables probing and picks immediately and wipes Bonus eligibility.
+	offCfg := wbTestConfig(t, "workbuddy_global_expiry_first: false\nwrite_priorities: true\n")
+	worker.Configure(offCfg)
+	if got, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{{ID: "bonus-only.json", Provider: "freetier"}}); ok || got != "" {
+		t.Fatalf("immediate explicit-false pick = %q %v, want unhandled", got, ok)
+	}
+	beforeHTTP := len(fake.callsSnapshot())
+	worker.Refresh(context.Background(), fake)
+	if got := len(fake.callsSnapshot()); got != beforeHTTP {
+		t.Fatalf("explicit-false Refresh made %d new HTTP calls, want 0", got-beforeHTTP)
+	}
+	if len(worker.WorkBuddyObservations()) != 0 {
+		t.Fatalf("explicit-false catalog = %+v, want empty", worker.WorkBuddyObservations())
+	}
+	if got, ok := worker.PickWorkBuddyGlobal(pluginapi.SchedulerPickRequest{
+		Provider: "freetier", Providers: []string{"freetier"},
+		Candidates: []pluginapi.SchedulerAuthCandidate{{ID: "bonus-only.json", Provider: "freetier"}},
+	}); ok || got != "" {
+		t.Fatalf("explicit-false request pick = %q %v, want unhandled", got, ok)
+	}
+	if fake.saveCount() != 0 {
+		t.Fatalf("explicit-false SaveAuth calls = %d, want 0", fake.saveCount())
+	}
+
+	// A fresh worker configured false from the start never probes Bonus-only credentials either.
+	freshFake := &wbFakeHost{auth: map[string]json.RawMessage{file.AuthIndex: raw}, files: []host.AuthFile{file}, serve: fake.serve}
+	fresh := NewWorker(router.NewMemoryQuota())
+	fresh.Configure(offCfg)
+	fresh.Refresh(context.Background(), freshFake)
+	if len(freshFake.callsSnapshot()) != 0 || freshFake.saveCount() != 0 {
+		t.Fatalf("fresh explicit-false calls/saves = %d/%d, want 0/0", len(freshFake.callsSnapshot()), freshFake.saveCount())
+	}
+}
+
+func TestWorkBuddyUnusedEarlyBonusBeatsLaterUsedFPSPreferUsed(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	earlyExp := now.Add(time.Hour)
+	lateExp := now.Add(24 * time.Hour)
+	bodies := map[string][]byte{
+		"idx-early-bonus.json":    wbMeterBody(t, []map[string]any{wbPack("Bonus Pack", 1000, earlyExp)}), // 1000/1000 unused
+		"idx-later-used-fps.json": wbMeterBody(t, []map[string]any{wbPack("Free Plan Subscription", 50, lateExp)}),
+	}
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}, serve: func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: bodies[req.AuthIndex]}, nil
+	}}
+	for id, prio := range map[string]int{"early-bonus.json": 5, "later-used-fps.json": 999} {
+		file, raw := wbCredentialFile(id, "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-" + id})
+		file.Priority = prio
+		fake.files = append(fake.files, file)
+		fake.auth[file.AuthIndex] = raw
+	}
+	for _, preferUsed := range []bool{true, false} {
+		worker := NewWorker(router.NewMemoryQuota())
+		worker.Configure(wbTestConfig(t, fmt.Sprintf("workbuddy_global_expiry_first: true\nprefer_used: %v\nwrite_priorities: false\n", preferUsed)))
+		worker.Refresh(context.Background(), fake)
+		laterC := pluginapi.SchedulerAuthCandidate{ID: "later-used-fps.json", Provider: "freetier", Priority: 999}
+		earlyC := pluginapi.SchedulerAuthCandidate{ID: "early-bonus.json", Provider: "freetier", Priority: 5}
+		for _, pool := range [][]pluginapi.SchedulerAuthCandidate{{laterC, earlyC}, {earlyC, laterC}} {
+			if got, ok := worker.PickWorkBuddyGlobalExpiry(pool); !ok || got != "early-bonus.json" {
+				t.Fatalf("prefer_used=%v pick = %q %v, want unused early Bonus over later used FPS", preferUsed, got, ok)
+			}
+		}
+		ranked := RankWorkBuddyObservations(worker.WorkBuddyObservations(), now, router.DefaultMaxAge, preferUsed)
+		if len(ranked) != 2 || ranked[0].Observation.AuthID != "early-bonus.json" || ranked[0].Used || ranked[0].FillFirst != 100 ||
+			ranked[1].Observation.AuthID != "later-used-fps.json" || !ranked[1].Used || ranked[1].FillFirst != 99 {
+			t.Fatalf("prefer_used=%v ranked = %+v, want unused early Bonus 100 then used FPS 99", preferUsed, ranked)
+		}
+		if fake.saveCount() != 0 {
+			t.Fatalf("write_priorities=false made %d saves", fake.saveCount())
+		}
+	}
+}
+
+func TestWorkBuddyMixedAccountEarliestRowAndConsoleSums(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	mixedExp := now.Add(3 * time.Hour)
+	endStr := func(d time.Duration) string { return now.Add(d).In(wbTestCST).Format("2006-01-02 15:04:05") }
+	bodies := map[string][]byte{
+		"idx-mixed-bonus-first.json": wbMeterBody(t, []map[string]any{
+			{
+				"PackageName": "Free Plan Subscription", "CycleEndTime": endStr(20 * time.Hour),
+				"CycleCapacitySize": 100, "CycleCapacityRemain": 60, "CycleCapacityUsed": 40,
+				"CapacitySize": 500, "CapacityRemain": 400,
+			},
+			{
+				"PackageName": "Free Plan Subscription", "CycleEndTime": endStr(time.Minute),
+				"CycleCapacitySize": 100, "CycleCapacityRemain": 0, "CycleCapacityUsed": 100,
+				"CapacitySize": 500, "CapacityRemain": 300,
+			},
+			{
+				"PackageName": "Check-in Bonus Credits", "CycleEndTime": endStr(10 * time.Hour),
+				"CycleCapacitySize": 200, "CycleCapacityRemain": 50, "CycleCapacityUsed": 150,
+				"CapacitySize": 400, "CapacityRemain": 300,
+			},
+			{
+				"PackageName": "Bonus Pack", "CycleEndTime": endStr(8 * time.Hour),
+				"CycleCapacitySize": 300, "CycleCapacityRemain": 150, "CycleCapacityUsed": 150,
+			},
+			{
+				"PackageName": "Bonus Pack", "CycleEndTime": endStr(3 * time.Hour),
+				"CycleCapacitySize": 40, "CycleCapacityRemain": 12, "CycleCapacityUsed": 28,
+				"CapacitySize": 999, "CapacityRemain": 900,
+			},
+		}),
+		"idx-checkin-first.json": wbMeterBody(t, []map[string]any{
+			wbPack("Free Plan Subscription", 80, now.Add(20*time.Hour)),
+			wbPack("Check-in Bonus Credits", 30, now.Add(90*time.Minute)),
+		}),
+		"idx-competitor-fps.json": wbMeterBody(t, []map[string]any{
+			wbPack("Free Plan Subscription", 200, now.Add(4*time.Hour)),
+		}),
+	}
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}, serve: func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: bodies[req.AuthIndex]}, nil
+	}}
+	for _, id := range []string{"mixed-bonus-first.json", "checkin-first.json", "competitor-fps.json"} {
+		file, raw := wbCredentialFile(id, "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-" + id})
+		fake.files = append(fake.files, file)
+		fake.auth[file.AuthIndex] = raw
+	}
+	worker := NewWorker(router.NewMemoryQuota())
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nprefer_used: true\nwrite_priorities: false\n"))
+	worker.Refresh(context.Background(), fake)
+
+	byID := wbObsByID(t, worker)
+	mixed := byID["mixed-bonus-first.json"]
+	if !mixed.Eligible || mixed.PackageName != "Bonus Pack" || mixed.Remain != 12 || mixed.Total != 40 || !mixed.ExpiresAt.Equal(mixedExp) {
+		t.Fatalf("mixed ranking row = %+v, want per-row Cycle Bonus Pack 12/40 at %s (not Capacity 900 or sums)", mixed, mixedExp)
+	}
+	bars := WorkBuddyConsolePackages(mixed)
+	if bars[0].Remain != 60 || bars[0].Total != 200 || !bars[0].CapacityPresent ||
+		bars[1].Remain != 50 || bars[1].Total != 200 || !bars[1].CapacityPresent ||
+		bars[2].Remain != 162 || bars[2].Total != 340 || !bars[2].CapacityPresent {
+		t.Fatalf("mixed console SUM bars = %+v, want FPS 60/200, Check-in 50/200, Bonus 162/340", bars)
+	}
+	checkinObs := byID["checkin-first.json"]
+	if checkinObs.PackageName != "Check-in Bonus Credits" || checkinObs.Remain != 30 || checkinObs.Total != 1000 {
+		t.Fatalf("checkin-first observation = %+v, want Check-in 30/1000 ahead of later FPS", checkinObs)
+	}
+
+	ranked := RankWorkBuddyObservations(worker.WorkBuddyObservations(), now, router.DefaultMaxAge, true)
+	wantOrder := []string{"checkin-first.json", "mixed-bonus-first.json", "competitor-fps.json"}
+	if len(ranked) != len(wantOrder) {
+		t.Fatalf("ranked = %+v", ranked)
+	}
+	for i, id := range wantOrder {
+		if ranked[i].Observation.AuthID != id || ranked[i].FillFirst != 100-i {
+			t.Fatalf("rank[%d] = %+v, want %s fill-first %d", i, ranked[i], id, 100-i)
+		}
+	}
+
+	cand := func(id string) pluginapi.SchedulerAuthCandidate {
+		return pluginapi.SchedulerAuthCandidate{ID: id, Provider: "freetier"}
+	}
+	pools := []struct {
+		ids  []string
+		want string
+	}{
+		{[]string{"competitor-fps.json", "mixed-bonus-first.json", "checkin-first.json"}, "checkin-first.json"},
+		{[]string{"competitor-fps.json", "mixed-bonus-first.json"}, "mixed-bonus-first.json"},
+		{[]string{"mixed-bonus-first.json", "competitor-fps.json"}, "mixed-bonus-first.json"},
+		{[]string{"competitor-fps.json", "checkin-first.json"}, "checkin-first.json"},
+	}
+	for _, pool := range pools {
+		cands := make([]pluginapi.SchedulerAuthCandidate, 0, len(pool.ids))
+		for _, id := range pool.ids {
+			cands = append(cands, cand(id))
+		}
+		if got, ok := worker.PickWorkBuddyGlobalExpiry(cands); !ok || got != pool.want {
+			t.Fatalf("pick from %v = %q %v, want %s", pool.ids, got, ok, pool.want)
+		}
+	}
+}
+
+func TestWorkBuddyMultipleBonusRowsIgnoreExpiredEmptyAndMissingExpiry(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	earlyValidExp := now.Add(2 * time.Hour)
+	laterValidExp := now.Add(8 * time.Hour)
+	fpsExp := now.Add(5 * time.Hour)
+	bodies := map[string][]byte{
+		"idx-multi-bonus.json": wbMeterBody(t, []map[string]any{
+			wbPack("Bonus Pack", 80, now.Add(-30*time.Minute)),                       // expired positive Bonus
+			wbPack("Bonus Pack", 0, now.Add(time.Minute)),                            // earliest future timestamp but zero remain
+			{"PackageName": "Bonus Pack", "CapacitySize": 100, "CapacityRemain": 90}, // positive remain but missing expiry
+			wbPack("Bonus Pack", 70, laterValidExp),
+			wbPack("Bonus Pack", 25, earlyValidExp),
+		}),
+		"idx-bonus-invalid-only.json": wbMeterBody(t, []map[string]any{
+			wbPack("Bonus Pack", 80, now.Add(-time.Minute)),
+			wbPack("Bonus Pack", 0, now.Add(time.Hour)),
+			{"PackageName": "Bonus Pack", "CapacitySize": 100, "CapacityRemain": 50},
+		}),
+		"idx-fps-fallback.json": wbMeterBody(t, []map[string]any{
+			wbPack("Bonus Pack", 80, now.Add(-time.Minute)),
+			wbPack("Free Plan Subscription", 40, fpsExp),
+		}),
+		"idx-fps-5h.json": wbMeterBody(t, []map[string]any{wbPack("Free Plan Subscription", 100, fpsExp)}),
+	}
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}, serve: func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: bodies[req.AuthIndex]}, nil
+	}}
+	for _, id := range []string{"multi-bonus.json", "bonus-invalid-only.json", "fps-fallback.json", "fps-5h.json"} {
+		file, raw := wbCredentialFile(id, "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-" + id})
+		fake.files = append(fake.files, file)
+		fake.auth[file.AuthIndex] = raw
+	}
+	worker := NewWorker(router.NewMemoryQuota())
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nprefer_used: true\nwrite_priorities: false\n"))
+	worker.Refresh(context.Background(), fake)
+
+	byID := wbObsByID(t, worker)
+	multi := byID["multi-bonus.json"]
+	if !multi.Eligible || multi.PackageName != "Bonus Pack" || multi.Remain != 25 || multi.Total != 1000 || !multi.ExpiresAt.Equal(earlyValidExp) {
+		t.Fatalf("multi-bonus observation = %+v, want earliest valid Bonus 25/1000 at %s", multi, earlyValidExp)
+	}
+	worker.mu.Lock()
+	entry, okEntry := worker.workbuddySnapshot["multi-bonus.json"]
+	_, invalidInSnap := worker.workbuddySnapshot["bonus-invalid-only.json"]
+	worker.mu.Unlock()
+	if !okEntry || len(entry.packages) != 2 {
+		t.Fatalf("multi-bonus snapshot packages = %+v, want only the 2 positive future Bonus rows", entry.packages)
+	}
+	if invalidInSnap {
+		t.Fatal("account with only expired/zero/missing-expiry Bonus Pack entered pick snapshot")
+	}
+	invalid := byID["bonus-invalid-only.json"]
+	if invalid.Eligible || invalid.Qualifies(now, router.DefaultMaxAge) {
+		t.Fatalf("invalid Bonus-only account must not qualify: %+v", invalid)
+	}
+	invalidRank := RankWorkBuddyObservations([]WorkBuddyObservation{invalid}, now, router.DefaultMaxAge, true)
+	if len(invalidRank) != 1 || invalidRank[0].Eligible || invalidRank[0].FillFirst != 0 {
+		t.Fatalf("invalid Bonus-only rank = %+v, want ineligible fill-first 0", invalidRank)
+	}
+	fpsFallback := byID["fps-fallback.json"]
+	if !fpsFallback.Eligible || fpsFallback.PackageName != "Free Plan Subscription" || fpsFallback.Remain != 40 || !fpsFallback.ExpiresAt.Equal(fpsExp) {
+		t.Fatalf("expired Bonus with valid FPS = %+v, want fallback to FPS 40 at %s", fpsFallback, fpsExp)
+	}
+
+	cand := func(id string) pluginapi.SchedulerAuthCandidate {
+		return pluginapi.SchedulerAuthCandidate{ID: id, Provider: "freetier"}
+	}
+	if got, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{cand("multi-bonus.json"), cand("fps-5h.json")}); !ok || got != "multi-bonus.json" {
+		t.Fatalf("multi Bonus (+2h) vs FPS (+5h) pick = %q %v, want multi-bonus.json", got, ok)
+	}
+	if got, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{cand("bonus-invalid-only.json")}); ok || got != "" {
+		t.Fatalf("invalid Bonus-only pick = %q %v, want unhandled", got, ok)
+	}
+	if got, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{cand("bonus-invalid-only.json"), cand("fps-fallback.json")}); !ok || got != "fps-fallback.json" {
+		t.Fatalf("invalid Bonus + fps-fallback pick = %q %v, want fps-fallback.json", got, ok)
+	}
+}
+
+func TestWorkBuddyBonusExpiryFallsBackToFPSBetweenProbes(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	bonusExp := now.Add(2 * time.Minute)
+	aFPSExp := now.Add(30 * time.Minute)
+	bFPSExp := now.Add(10 * time.Minute)
+	bodies := map[string][]byte{
+		"idx-a-bonus.json": wbMeterBody(t, []map[string]any{
+			wbPack("Bonus Pack", 100, bonusExp),
+			wbPack("Free Plan Subscription", 200, aFPSExp),
+		}),
+		"idx-b-fps.json": wbMeterBody(t, []map[string]any{wbPack("Free Plan Subscription", 300, bFPSExp)}),
+	}
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}, serve: func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: bodies[req.AuthIndex]}, nil
+	}}
+	for _, id := range []string{"a-bonus.json", "b-fps.json"} {
+		file, raw := wbCredentialFile(id, "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-" + id})
+		fake.files = append(fake.files, file)
+		fake.auth[file.AuthIndex] = raw
+	}
+	worker := NewWorker(router.NewMemoryQuota())
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nmax_age: 20m\nprefer_used: true\nwrite_priorities: false\n"))
+	worker.Refresh(context.Background(), fake)
+
+	aC := pluginapi.SchedulerAuthCandidate{ID: "a-bonus.json", Provider: "freetier"}
+	bC := pluginapi.SchedulerAuthCandidate{ID: "b-fps.json", Provider: "freetier"}
+	cands := []pluginapi.SchedulerAuthCandidate{bC, aC}
+	if got, ok := worker.selectWorkBuddyGlobalExpiry(cands, now); !ok || got != "a-bonus.json" {
+		t.Fatalf("initial between-probe pick = %q %v, want a-bonus via +2m Bonus", got, ok)
+	}
+	if got, ok := worker.PickWorkBuddyGlobalExpiry(cands); !ok || got != "a-bonus.json" {
+		t.Fatalf("initial live pick = %q %v, want a-bonus", got, ok)
+	}
+
+	// Advance only the clock (no Refresh): Bonus expires at +2m, A falls back to +30m FPS and loses to B's +10m FPS.
+	afterExp := now.Add(3 * time.Minute)
+	if got, ok := worker.selectWorkBuddyGlobalExpiry(cands, afterExp); !ok || got != "b-fps.json" {
+		t.Fatalf("post-bonus-expiry between-probe pick = %q %v, want b-fps.json", got, ok)
+	}
+	if got, ok := worker.selectWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{aC}, afterExp); !ok || got != "a-bonus.json" {
+		t.Fatalf("a-bonus alone after Bonus expiry = %q %v, want still eligible via FPS", got, ok)
+	}
+	ranked := RankWorkBuddyObservations(worker.WorkBuddyObservations(), afterExp, 20*time.Minute, true)
+	if len(ranked) != 2 || ranked[0].Observation.AuthID != "b-fps.json" || ranked[0].FillFirst != 100 ||
+		ranked[1].Observation.AuthID != "a-bonus.json" || !ranked[1].Eligible || ranked[1].FillFirst != 99 ||
+		ranked[1].Observation.PackageName != "Free Plan Subscription" || ranked[1].Observation.Remain != 200 ||
+		!ranked[1].Observation.ExpiresAt.Equal(aFPSExp) {
+		t.Fatalf("rank after bonus expiry between probes = %+v, want b-fps 100 then a-bonus FPS 200 99", ranked)
+	}
+
+	// A later probe whose meter shows the Bonus window expired (past CycleEndTime) also keeps A on FPS.
+	bodies["idx-a-bonus.json"] = wbMeterBody(t, []map[string]any{
+		wbPack("Bonus Pack", 100, now.Add(-time.Minute)),
+		wbPack("Free Plan Subscription", 200, aFPSExp),
+	})
+	worker.Refresh(context.Background(), fake)
+	if got, ok := worker.PickWorkBuddyGlobalExpiry(cands); !ok || got != "b-fps.json" {
+		t.Fatalf("post-refresh pick with expired Bonus = %q %v, want b-fps.json", got, ok)
+	}
+	obsA := wbObsByID(t, worker)["a-bonus.json"]
+	if !obsA.Eligible || obsA.PackageName != "Free Plan Subscription" || obsA.Remain != 200 || !obsA.ExpiresAt.Equal(aFPSExp) {
+		t.Fatalf("post-refresh a-bonus observation = %+v, want FPS 200 at %s", obsA, aFPSExp)
+	}
+}
+
+func TestWorkBuddyDirectPicksAndPriorityWritesAgreeWithBonus(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	bodies := map[string][]byte{
+		"idx-wb-a.json": wbMeterBody(t, []map[string]any{
+			wbPack("Bonus Pack", 500, now.Add(2*time.Hour)),
+			wbPack("Free Plan Subscription", 100, now.Add(12*time.Hour)),
+		}),
+		"idx-wb-b.json": wbMeterBody(t, []map[string]any{
+			wbPack("Free Plan Subscription", 200, now.Add(4*time.Hour)),
+			wbPack("Bonus Pack", 80, now.Add(8*time.Hour)),
+		}),
+		"idx-wb-c.json":     wbMeterBody(t, []map[string]any{wbPack("Check-in Bonus Credits", 50, now.Add(6*time.Hour))}),
+		"idx-wb-empty.json": wbMeterBody(t, []map[string]any{wbPack("Bonus Pack", 0, now.Add(time.Minute)), wbPack("Free Plan Subscription", 0, now.Add(time.Hour))}),
+	}
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}, serve: func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		body, ok := bodies[req.AuthIndex]
+		if !ok {
+			return host.HTTPResponse{StatusCode: http.StatusInternalServerError}, nil
+		}
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: body}, nil
+	}}
+	prios := map[string]int{"wb-a.json": 10, "wb-b.json": 20, "wb-c.json": 30, "wb-empty.json": 0, "wb-cn.json": 77}
+	for id, prio := range prios {
+		vendor := "workbuddyglobal"
+		if id == "wb-cn.json" {
+			vendor = "workbuddycn"
+		}
+		file, raw := wbCredentialFile(id, "freetier", map[string]any{"vendor": vendor, "access_token": "tok-" + id, "domain": "www.workbuddy.ai"})
+		if vendor == "workbuddycn" {
+			file.Provider, file.Type = "workbuddycn", "workbuddycn"
+			file.BaseURL = "https://www.workbuddy.cn"
+		}
+		file.Priority = prio
+		fake.files = append(fake.files, file)
+		fake.auth[file.AuthIndex] = raw
+	}
+	worker := NewWorker(router.NewMemoryQuota())
+	cfg := wbTestConfig(t, "workbuddy_global_expiry_first: true\nprefer_used: true\nwrite_priorities: true\n")
+	worker.Configure(cfg)
+	worker.Refresh(context.Background(), fake)
+
+	saved := wbSavedPriorities(t, fake)
+	if len(saved) != 3 || saved["wb-a.json"] != 100 || saved["wb-b.json"] != 99 || saved["wb-c.json"] != 98 {
+		t.Fatalf("priority writes = %+v, want only wb-a 100, wb-b 99, wb-c 98", saved)
+	}
+	if got := worker.WorkBuddyObservations(); len(got) != 4 {
+		t.Fatalf("catalog = %+v, want 4 global accounts and CN unprobed/unlisted", got)
+	}
+	// Direct pick uses candidate.Priority supplied by the host after priority writes.
+	prioByID := map[string]int{}
+	for _, file := range fake.files {
+		prioByID[file.ID] = file.Priority
+	}
+	if prioByID["wb-cn.json"] != 77 || prioByID["wb-empty.json"] != 0 {
+		t.Fatalf("CN or exhausted priority changed: %+v", prioByID)
+	}
+	cand := func(id string) pluginapi.SchedulerAuthCandidate {
+		return pluginapi.SchedulerAuthCandidate{ID: id, Provider: "freetier", Priority: prioByID[id]}
+	}
+	eligibleIDs := []string{"wb-a.json", "wb-b.json", "wb-c.json"}
+	ranked := RankWorkBuddyObservations(workBuddyThisCycleSuccesses(worker.WorkBuddyObservations()), time.Now().UTC(), cfg.MaxAge(), cfg.PreferUsed())
+	if len(ranked) != 4 || ranked[3].Observation.AuthID != "wb-empty.json" || ranked[3].Eligible || ranked[3].FillFirst != 0 {
+		t.Fatalf("ranked = %+v, want 3 eligible accounts followed by exhausted wb-empty", ranked)
+	}
+	for i, row := range ranked[:3] {
+		if row.Observation.AuthID != eligibleIDs[i] || row.FillFirst != 100-i || prioByID[row.Observation.AuthID] != row.FillFirst {
+			t.Fatalf("rank[%d] = %+v, want id %s fill-first and host priority %d", i, row, eligibleIDs[i], 100-i)
+		}
+	}
+	for i := 0; i < len(eligibleIDs); i++ {
+		for j := i + 1; j < len(eligibleIDs); j++ {
+			for _, ids := range [][2]string{{eligibleIDs[i], eligibleIDs[j]}, {eligibleIDs[j], eligibleIDs[i]}} {
+				pool := []pluginapi.SchedulerAuthCandidate{cand(ids[0]), cand(ids[1])}
+				want := eligibleIDs[i]
+				if got, ok := worker.PickWorkBuddyGlobalExpiry(pool); !ok || got != want {
+					t.Fatalf("pair %v pick = %q %v, want %s (agree with priority writes)", ids, got, ok, want)
+				}
+			}
+		}
+	}
+	if got, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{cand("wb-c.json"), cand("wb-a.json"), cand("wb-empty.json"), cand("wb-b.json")}); !ok || got != "wb-a.json" {
+		t.Fatalf("full pool pick = %q %v, want wb-a.json", got, ok)
+	}
+	if got, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{cand("wb-empty.json")}); ok || got != "" {
+		t.Fatalf("exhausted-only pick = %q %v, want unhandled", got, ok)
+	}
+}
+
+func TestWorkBuddyBonusOnlyStaleErrorAndMaxAgeFailClosed(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	statusByIndex := map[string]int{}
+	bodies := map[string][]byte{}
+	fake := &wbFakeHost{auth: map[string]json.RawMessage{}, serve: func(req host.HTTPRequest) (host.HTTPResponse, error) {
+		if code := statusByIndex[req.AuthIndex]; code != http.StatusOK {
+			return host.HTTPResponse{StatusCode: code}, nil
+		}
+		return host.HTTPResponse{StatusCode: http.StatusOK, Body: bodies[req.AuthIndex]}, nil
+	}}
+	for id, expH := range map[string]int{"wb-ok.json": 10, "wb-stale.json": 20, "wb-401.json": 30} {
+		file, raw := wbCredentialFile(id, "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-" + id})
+		fake.files = append(fake.files, file)
+		fake.auth[file.AuthIndex] = raw
+		statusByIndex[file.AuthIndex] = http.StatusOK
+		bodies[file.AuthIndex] = wbMeterBody(t, []map[string]any{wbPack("Bonus Pack", 100, now.Add(time.Duration(expH)*time.Hour))})
+	}
+	worker := NewWorker(router.NewMemoryQuota())
+	worker.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nmax_age: 30m\nwrite_priorities: true\nprefer_used: true\n"))
+	worker.Refresh(context.Background(), fake)
+	for _, id := range []string{"wb-ok.json", "wb-stale.json", "wb-401.json"} {
+		if got, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{{ID: id, Provider: "freetier"}}); !ok || got != id {
+			t.Fatalf("initial Bonus-only pick %s = %q %v", id, got, ok)
+		}
+	}
+
+	statusByIndex["idx-wb-stale.json"] = http.StatusTooManyRequests
+	statusByIndex["idx-wb-401.json"] = http.StatusUnauthorized
+	savesBeforeFail := fake.saveCount()
+	worker.Refresh(context.Background(), fake)
+	if fake.saveCount() != savesBeforeFail {
+		t.Fatalf("stale/401 cycle wrote priorities: before=%d after=%d names=%v", savesBeforeFail, fake.saveCount(), fake.savedNames())
+	}
+
+	byID := wbObsByID(t, worker)
+	staleRow, errRow, okRow := byID["wb-stale.json"], byID["wb-401.json"], byID["wb-ok.json"]
+	if !staleRow.Stale || staleRow.Eligible || staleRow.Remain != 100 || len(staleRow.Packages) == 0 || staleRow.Qualifies(now, 30*time.Minute) {
+		t.Fatalf("stale Bonus overlay = %+v, want stale with last Bonus remain but non-qualifying", staleRow)
+	}
+	if errRow.Stale || errRow.FetchError == "" || errRow.Eligible || len(errRow.Packages) != 0 || errRow.Qualifies(now, 30*time.Minute) {
+		t.Fatalf("401 Bonus row = %+v, want non-stale error stub non-qualifying", errRow)
+	}
+	ranked := RankWorkBuddyObservations([]WorkBuddyObservation{staleRow, errRow, okRow}, time.Now().UTC(), 30*time.Minute, true)
+	if len(ranked) != 3 {
+		t.Fatalf("ranked = %+v", ranked)
+	}
+	rankByID := map[string]WorkBuddyRankedAccount{}
+	for _, row := range ranked {
+		rankByID[row.Observation.AuthID] = row
+	}
+	if !rankByID["wb-ok.json"].Eligible || rankByID["wb-ok.json"].FillFirst != 100 {
+		t.Fatalf("live row rank = %+v, want eligible 100", rankByID["wb-ok.json"])
+	}
+	for _, id := range []string{"wb-stale.json", "wb-401.json"} {
+		row := rankByID[id]
+		if row.Eligible || row.FillFirst != 0 {
+			t.Fatalf("%s rank = %+v, want ineligible fill-first 0", id, row)
+		}
+		if got, ok := worker.PickWorkBuddyGlobalExpiry([]pluginapi.SchedulerAuthCandidate{{ID: id, Provider: "freetier"}}); ok || got != "" {
+			t.Fatalf("stale/error direct pick %s = %q %v, want unhandled", id, got, ok)
+		}
+	}
+	allCands := []pluginapi.SchedulerAuthCandidate{
+		{ID: "wb-stale.json", Provider: "freetier"},
+		{ID: "wb-401.json", Provider: "freetier"},
+		{ID: "wb-ok.json", Provider: "freetier"},
+	}
+	if got, ok := worker.PickWorkBuddyGlobalExpiry(allCands); !ok || got != "wb-ok.json" {
+		t.Fatalf("mixed live/stale/error pick = %q %v, want wb-ok.json", got, ok)
+	}
+
+	// maxAge expiry blocks a still-unexpired Bonus Pack on both direct picks and observation ranking.
+	t.Run("max_age blocks unexpired Bonus", func(t *testing.T) {
+		base := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+		w := NewWorker(router.NewMemoryQuota())
+		w.Configure(wbTestConfig(t, "workbuddy_global_expiry_first: true\nmax_age: 5m\nwrite_priorities: false\n"))
+		w.mu.Lock()
+		w.workbuddySnapshot = map[string]workBuddyGlobalEntry{
+			"bonus-maxage": {observedAt: base, packages: []freetier.PackageCredit{
+				{Name: "Bonus Pack", Remain: 80, Total: 100, ExpiresAt: base.Add(48 * time.Hour)},
+			}},
+		}
+		w.mu.Unlock()
+		pool := []pluginapi.SchedulerAuthCandidate{{ID: "bonus-maxage", Provider: "freetier"}}
+		if got, ok := w.selectWorkBuddyGlobalExpiry(pool, base.Add(5*time.Minute)); !ok || got != "bonus-maxage" {
+			t.Fatalf("max_age boundary pick = %q %v, want eligible", got, ok)
+		}
+		if got, ok := w.selectWorkBuddyGlobalExpiry(pool, base.Add(5*time.Minute+time.Second)); ok || got != "" {
+			t.Fatalf("past max_age pick = %q %v, want unhandled despite future Bonus expiry", got, ok)
+		}
+		agedObs := WorkBuddyObservation{
+			AuthID: "bonus-maxage", ObservedAt: base, PackageName: "Bonus Pack",
+			Remain: 80, Total: 100, ExpiresAt: base.Add(48 * time.Hour), Eligible: true,
+			Packages: []freetier.PackageCredit{{Name: "Bonus Pack", Remain: 80, Total: 100, ExpiresAt: base.Add(48 * time.Hour)}},
+		}
+		r := RankWorkBuddyObservations([]WorkBuddyObservation{agedObs}, base.Add(5*time.Minute+time.Second), 5*time.Minute, true)
+		if len(r) != 1 || r[0].Eligible || r[0].FillFirst != 0 {
+			t.Fatalf("past max_age observation rank = %+v, want ineligible fill-first 0", r)
 		}
 	})
 }
