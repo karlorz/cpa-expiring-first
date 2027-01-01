@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,21 +23,125 @@ import (
 
 var wbTestCST = time.FixedZone("CST", 8*3600)
 
+// wbFakeHost models a file-backed host separating listed metadata (files), callback JSON
+// cache (auth), and physical auth files on disk under dir. Each auth file is materialized once
+// on first list/get and only rewritten by SaveAuth or explicit writeDiskRaw calls.
 type wbFakeHost struct {
-	mu        sync.Mutex
-	files     []host.AuthFile
-	auth      map[string]json.RawMessage
-	listErr   error
-	getErr    map[string]error
-	saves     []string
-	savedJSON map[string]json.RawMessage
-	httpCalls []host.HTTPRequest
-	serve     func(req host.HTTPRequest) (host.HTTPResponse, error)
+	mu           sync.Mutex
+	dir          string
+	files        []host.AuthFile
+	auth         map[string]json.RawMessage
+	paths        map[string]string
+	materialized map[string]bool
+	listErr      error
+	getErr       map[string]error
+	saves        []string
+	savedJSON    map[string]json.RawMessage
+	httpCalls    []host.HTTPRequest
+	serve        func(req host.HTTPRequest) (host.HTTPResponse, error)
+	getHook      func(authIndex string, doc host.AuthDocument) (host.AuthDocument, error)
+	saveHook     func(name string, raw json.RawMessage) error
+}
+
+var (
+	wbFakeRootOnce sync.Once
+	wbFakeRootDir  string
+	wbFakeHostSeq  uint64
+)
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if wbFakeRootDir != "" {
+		_ = os.RemoveAll(wbFakeRootDir)
+	}
+	os.Exit(code)
+}
+
+func wbSharedFakeRoot() string {
+	wbFakeRootOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "cpa-wb-fake-host-")
+		if err != nil {
+			panic(err)
+		}
+		wbFakeRootDir = dir
+	})
+	return wbFakeRootDir
+}
+
+func (f *wbFakeHost) materializeLocked() {
+	if f.dir == "" {
+		f.dir = filepath.Join(wbSharedFakeRoot(), fmt.Sprintf("h%d", atomic.AddUint64(&wbFakeHostSeq, 1)))
+		if err := os.MkdirAll(f.dir, 0o700); err != nil {
+			panic(err)
+		}
+	}
+	if f.paths == nil {
+		f.paths = make(map[string]string)
+	}
+	if f.materialized == nil {
+		f.materialized = make(map[string]bool)
+	}
+	for _, file := range f.files {
+		if file.AuthIndex == "" {
+			continue
+		}
+		if f.paths[file.AuthIndex] == "" {
+			name := strings.TrimSpace(file.Name)
+			if name == "" {
+				name = strings.TrimSpace(file.ID)
+			}
+			name = filepath.Base(name)
+			if name == "" || name == "." || name == string(filepath.Separator) {
+				name = "auth.json"
+			}
+			candidate := filepath.Join(f.dir, name)
+			for suffix := 1; ; suffix++ {
+				used := false
+				for _, existing := range f.paths {
+					if existing == candidate {
+						used = true
+						break
+					}
+				}
+				if !used {
+					break
+				}
+				ext := filepath.Ext(name)
+				candidate = filepath.Join(f.dir, fmt.Sprintf("%s-%d%s", strings.TrimSuffix(name, ext), suffix, ext))
+			}
+			f.paths[file.AuthIndex] = candidate
+		}
+		if f.materialized[file.AuthIndex] {
+			continue
+		}
+		raw, okAuth := f.auth[file.AuthIndex]
+		if !okAuth {
+			continue
+		}
+		diskRaw := raw
+		var obj map[string]json.RawMessage
+		if errUnmarshal := json.Unmarshal(raw, &obj); errUnmarshal == nil && obj != nil {
+			if _, present := obj["priority"]; !present {
+				encoded, errMarshal := json.Marshal(file.Priority)
+				if errMarshal == nil {
+					obj["priority"] = encoded
+					if patched, errMarshal := json.Marshal(obj); errMarshal == nil {
+						diskRaw = patched
+					}
+				}
+			}
+		}
+		if errWrite := os.WriteFile(f.paths[file.AuthIndex], diskRaw, 0o600); errWrite != nil {
+			panic(errWrite)
+		}
+		f.materialized[file.AuthIndex] = true
+	}
 }
 
 func (f *wbFakeHost) ListAuthFiles(ctx context.Context) ([]host.AuthFile, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.materializeLocked()
 	if f.listErr != nil {
 		return nil, f.listErr
 	}
@@ -46,54 +152,128 @@ func (f *wbFakeHost) ListAuthFiles(ctx context.Context) ([]host.AuthFile, error)
 
 func (f *wbFakeHost) GetAuth(ctx context.Context, authIndex string) (host.AuthDocument, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	f.materializeLocked()
 	if errGet := f.getErr[authIndex]; errGet != nil {
+		f.mu.Unlock()
 		return host.AuthDocument{}, errGet
 	}
 	raw, okAuth := f.auth[authIndex]
 	if !okAuth {
+		f.mu.Unlock()
 		return host.AuthDocument{}, errors.New("no auth")
 	}
-	name := authIndex + ".json"
-	for _, file := range f.files {
-		if file.AuthIndex == authIndex {
-			name = file.ID
-			break
-		}
-	}
+	name := filepath.Base(f.paths[authIndex])
 	dup := make([]byte, len(raw))
 	copy(dup, raw)
-	return host.AuthDocument{AuthIndex: authIndex, Name: name, JSON: dup}, nil
+	doc := host.AuthDocument{AuthIndex: authIndex, Name: name, Path: f.paths[authIndex], JSON: dup}
+	hook := f.getHook
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(authIndex, doc)
+	}
+	return doc, nil
 }
 
 func (f *wbFakeHost) SaveAuth(ctx context.Context, name string, raw json.RawMessage) error {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.saves = append(f.saves, name)
 	if f.savedJSON == nil {
 		f.savedJSON = make(map[string]json.RawMessage)
 	}
 	f.savedJSON[name] = append([]byte(nil), raw...)
+	hook := f.saveHook
+	f.mu.Unlock()
+	if hook != nil {
+		return hook(name, raw)
+	}
+	return f.persistDefaultSave(name, raw)
+}
+
+func (f *wbFakeHost) persistDefaultSave(name string, raw json.RawMessage) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.materializeLocked()
+	matchedIndex := ""
+	for _, file := range f.files {
+		p := f.paths[file.AuthIndex]
+		if p != "" && filepath.Base(p) == name {
+			matchedIndex = file.AuthIndex
+			if errWrite := os.WriteFile(p, raw, 0o600); errWrite != nil {
+				return errWrite
+			}
+			break
+		}
+	}
 	var doc map[string]json.RawMessage
-	if json.Unmarshal(raw, &doc) == nil {
+	if json.Unmarshal(raw, &doc) == nil && doc != nil {
 		if encoded, ok := doc["priority"]; ok {
 			var priority int
 			if json.Unmarshal(encoded, &priority) == nil {
 				for i, file := range f.files {
-					if file.ID == name || file.Name == name {
+					if matchedIndex != "" && file.AuthIndex == matchedIndex {
 						f.files[i].Priority = priority
-						if existing, okAuth := f.auth[file.AuthIndex]; okAuth {
-							patched, errPatch := host.SetPriorityJSON(existing, priority)
-							if errPatch == nil {
-								f.auth[file.AuthIndex] = patched
-							}
-						}
 					}
 				}
 			}
 		}
 	}
+	if matchedIndex != "" {
+		f.auth[matchedIndex] = append([]byte(nil), raw...)
+	}
 	return nil
+}
+
+func (f *wbFakeHost) diskPath(authIndex string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.materializeLocked()
+	return f.paths[authIndex]
+}
+
+func (f *wbFakeHost) diskBytes(authIndex string) ([]byte, error) {
+	p := f.diskPath(authIndex)
+	if p == "" {
+		return nil, errors.New("no physical path")
+	}
+	return os.ReadFile(p)
+}
+
+// writeDiskRaw changes only the physical file, leaving listed metadata and callback cache stale.
+func (f *wbFakeHost) writeDiskRaw(authIndex string, raw []byte) error {
+	p := f.diskPath(authIndex)
+	if p == "" {
+		return errors.New("no physical path")
+	}
+	return os.WriteFile(p, raw, 0o600)
+}
+
+func (f *wbFakeHost) writeDiskDoc(authIndex string, doc map[string]any) error {
+	raw, errMarshal := json.Marshal(doc)
+	if errMarshal != nil {
+		return errMarshal
+	}
+	return f.writeDiskRaw(authIndex, raw)
+}
+
+func (f *wbFakeHost) setGetErr(authIndex string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.getErr == nil {
+		f.getErr = make(map[string]error)
+	}
+	f.getErr[authIndex] = err
+}
+
+func (f *wbFakeHost) setGetHook(hook func(authIndex string, doc host.AuthDocument) (host.AuthDocument, error)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.getHook = hook
+}
+
+func (f *wbFakeHost) setSaveHook(hook func(name string, raw json.RawMessage) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.saveHook = hook
 }
 
 func (f *wbFakeHost) HTTPDo(ctx context.Context, req host.HTTPRequest) (host.HTTPResponse, error) {

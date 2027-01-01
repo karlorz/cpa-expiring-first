@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -241,6 +242,7 @@ func TestConfigFieldsDeclarePluginDefaults(t *testing.T) {
 }
 
 type wbMainHost struct {
+	dir       string
 	mu        sync.Mutex
 	files     []probehost.AuthFile
 	auth      map[string]json.RawMessage
@@ -272,14 +274,28 @@ func (f *wbMainHost) GetAuth(ctx context.Context, authIndex string) (probehost.A
 			break
 		}
 	}
-	return probehost.AuthDocument{AuthIndex: authIndex, Name: name, JSON: append([]byte(nil), raw...)}, nil
+	return probehost.AuthDocument{AuthIndex: authIndex, Name: name, Path: filepath.Join(f.dir, name), JSON: append([]byte(nil), raw...)}, nil
 }
 
 func (f *wbMainHost) SaveAuth(ctx context.Context, name string, raw json.RawMessage) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.saves = append(f.saves, name)
-	return nil
+	for i, file := range f.files {
+		if file.Name != name {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(f.dir, name), raw, 0o600); err != nil {
+			return err
+		}
+		f.auth[file.AuthIndex] = append([]byte(nil), raw...)
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &object); err != nil {
+			return err
+		}
+		return json.Unmarshal(object["priority"], &f.files[i].Priority)
+	}
+	return errors.New("unknown auth save name")
 }
 
 func (f *wbMainHost) HTTPDo(ctx context.Context, req probehost.HTTPRequest) (probehost.HTTPResponse, error) {
@@ -372,6 +388,7 @@ func TestPickWorkBuddyGlobalExpiryEndToEndAndDelegation(t *testing.T) {
 	setupWorkBuddyMain(t, "workbuddy_global_expiry_first: true\nwrite_priorities: true\n")
 	now := time.Now().UTC().Truncate(time.Second)
 	fake := &wbMainHost{
+		dir:       t.TempDir(),
 		auth:      map[string]json.RawMessage{},
 		bodies:    map[string][]byte{},
 		codexBody: []byte(`{"plan_type":"plus","rate_limit":{"secondary_window":{"used_percent":25,"reset_at":"` + now.Add(72*time.Hour).Format(time.RFC3339) + `","limit_window_seconds":604800}}}`),
@@ -381,6 +398,9 @@ func TestPickWorkBuddyGlobalExpiryEndToEndAndDelegation(t *testing.T) {
 		idx := "idx-" + id
 		fake.files = append(fake.files, probehost.AuthFile{ID: id, Name: id, AuthIndex: idx, Provider: provider, Type: provider})
 		fake.auth[idx] = raw
+		if err := os.WriteFile(filepath.Join(fake.dir, id), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	addFile("wb-later.json", "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-later"})
 	addFile("wb-soon.json", "freetier", map[string]any{"vendor": "workbuddyglobal", "access_token": "tok-soon"})
