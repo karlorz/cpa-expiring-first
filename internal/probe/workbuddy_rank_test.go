@@ -62,7 +62,7 @@ func TestWorkBuddyRankPackagePicksEarliestExpiryThenNamePref(t *testing.T) {
 	pkg, ok := workBuddyRankPackage([]freetier.PackageCredit{
 		{Name: "Check-in Bonus Credits", Remain: 10, Total: 100, ExpiresAt: now.Add(time.Hour)},
 		{Name: "Free Plan Subscription", Remain: 50, Total: 100, ExpiresAt: now.Add(5 * time.Hour)},
-	}, now)
+	}, now, true)
 	if !ok || pkg.Name != "Check-in Bonus Credits" || pkg.Remain != 10 || pkg.Total != 100 {
 		t.Fatalf("rank package = %+v %v, want earlier Check-in over later FPS", pkg, ok)
 	}
@@ -71,9 +71,9 @@ func TestWorkBuddyRankPackagePicksEarliestExpiryThenNamePref(t *testing.T) {
 		{Name: "Free Plan Subscription", Remain: 50, Total: 100, ExpiresAt: now.Add(5 * time.Hour)},
 		{Name: "Check-in Bonus Credits", Remain: 10, Total: 100, ExpiresAt: now.Add(time.Hour)},
 		{Name: " bonus pack ", Remain: 7, Total: 20, ExpiresAt: now.Add(30 * time.Minute)},
-	}, now)
-	if !ok || pkg.Name != " bonus pack " || pkg.Remain != 7 || pkg.Total != 20 {
-		t.Fatalf("rank package = %+v %v, want earliest Bonus Pack row", pkg, ok)
+	}, now, true)
+	if !ok || pkg.Name != "Bonus Pack" || pkg.Remain != 7 || pkg.Total != 20 {
+		t.Fatalf("rank package = %+v %v, want earliest canonical Bonus Pack row", pkg, ok)
 	}
 
 	// Package-name preference applies only at equal expiry: FPS, then Check-in, then Bonus Pack.
@@ -82,14 +82,14 @@ func TestWorkBuddyRankPackagePicksEarliestExpiryThenNamePref(t *testing.T) {
 		{Name: "Bonus Pack", Remain: 30, Total: 100, ExpiresAt: same},
 		{Name: "Check-in Bonus Credits", Remain: 10, Total: 100, ExpiresAt: same},
 		{Name: "Free Plan Subscription", Remain: 50, Total: 100, ExpiresAt: same},
-	}, now)
+	}, now, true)
 	if !ok || pkg.Name != "Free Plan Subscription" {
 		t.Fatalf("equal-expiry rank package = %+v %v, want FPS first", pkg, ok)
 	}
 	pkg, ok = workBuddyRankPackage([]freetier.PackageCredit{
 		{Name: "Bonus Pack", Remain: 30, Total: 100, ExpiresAt: same},
 		{Name: "Check-in Bonus Credits", Remain: 10, Total: 100, ExpiresAt: same},
-	}, now)
+	}, now, true)
 	if !ok || pkg.Name != "Check-in Bonus Credits" {
 		t.Fatalf("equal-expiry Check-in vs Bonus = %+v %v, want Check-in", pkg, ok)
 	}
@@ -257,7 +257,7 @@ func TestWorkBuddyConsolePackagesSumsSameNameRemain(t *testing.T) {
 	if bars[2].Remain != 450 || bars[2].Total != 480 || !bars[2].CapacityPresent {
 		t.Fatalf("Bonus Pack bar = %+v, want SUM 30/30+420/450 = 450/480", bars[2])
 	}
-	pkg, ok := workBuddyRankPackage(obs.Packages, now)
+	pkg, ok := workBuddyRankPackage(obs.Packages, now, true)
 	if !ok || pkg.Name != "Check-in Bonus Credits" || pkg.Remain != 5 || pkg.Total != 25 {
 		t.Fatalf("rank package = %+v %v, want sooner cycle Check-in 5/25", pkg, ok)
 	}
@@ -326,7 +326,7 @@ func TestRankWorkBuddyKeepsSoonerSmallerCycleCheckin(t *testing.T) {
 	if bars[1].Remain != 45 || bars[1].Total != 425 {
 		t.Fatalf("Check-in bar = %+v, want SUM 45/425", bars[1])
 	}
-	if _, ok := workBuddyRankPackage(obs[0].Packages, now); !ok {
+	if _, ok := workBuddyRankPackage(obs[0].Packages, now, true); !ok {
 		t.Fatal("sooner smaller-total cycle row was dropped from ranking")
 	}
 }
@@ -509,7 +509,7 @@ func TestWorkBuddyConsolePackagesMixedIncompleteSameNameIsNotSupplied(t *testing
 	if bars[1].CapacityPresent || bars[1].Remain != 0 || bars[1].Total != 0 {
 		t.Fatalf("mixed Check-in Remaining = %+v, want Not supplied not a partial SUM", bars[1])
 	}
-	pkg, ok := workBuddyRankPackage(obs.Packages, now)
+	pkg, ok := workBuddyRankPackage(obs.Packages, now, true)
 	if !ok || pkg.Remain != 40 || pkg.Total != 400 {
 		t.Fatalf("rank package = %+v %v, want complete cycle 40/400 still eligible", pkg, ok)
 	}
@@ -614,24 +614,24 @@ func TestWorkBuddyRankPackageBonusQualifyingFilterAndFallback(t *testing.T) {
 	if got := workBuddyQualifyingPackages(pkgs, now); len(got) != 2 {
 		t.Fatalf("qualifying = %+v, want only the 2 positive finite future Bonus rows", got)
 	}
-	pkg, ok := workBuddyRankPackage(pkgs, now)
+	pkg, ok := workBuddyRankPackage(pkgs, now, true)
 	if !ok || pkg.Remain != 12 || pkg.Total != 40 || !pkg.ExpiresAt.Equal(firstExp) || !workBuddyPackageUsed(pkg) {
 		t.Fatalf("initial rank package = %+v %v, want first Bonus 12/40 used", pkg, ok)
 	}
-	pkg, ok = workBuddyRankPackage(pkgs, now.Add(3*time.Hour))
+	pkg, ok = workBuddyRankPackage(pkgs, now.Add(3*time.Hour), true)
 	if !ok || pkg.Remain != 100 || pkg.Total != 100 || !pkg.ExpiresAt.Equal(secondExp) || workBuddyPackageUsed(pkg) {
 		t.Fatalf("after first Bonus expiry rank package = %+v %v, want second Bonus 100/100 unused", pkg, ok)
 	}
 
 	onlyInvalid := pkgs[:8]
-	if _, ok := workBuddyRankPackage(onlyInvalid, now); ok {
+	if _, ok := workBuddyRankPackage(onlyInvalid, now, true); ok {
 		t.Fatal("only non-qualifying Bonus rows must not rank eligible")
 	}
-	fallback, ok := workBuddyDisplayPackage(onlyInvalid, now)
+	fallback, ok := workBuddyDisplayPackage(onlyInvalid, now, true)
 	if ok || fallback.Name != "Bonus Pack" {
 		t.Fatalf("display fallback = %+v %v, want Bonus Pack row with eligible=false", fallback, ok)
 	}
-	obs := workBuddyObservationFromPackages("bonus-empty.json", now, onlyInvalid, 1)
+	obs := workBuddyObservationFromPackages("bonus-empty.json", now, onlyInvalid, 1, true)
 	if obs.Eligible || obs.Qualifies(now, router.DefaultMaxAge) {
 		t.Fatalf("observation from non-qualifying Bonus rows must be ineligible: %+v", obs)
 	}
@@ -649,5 +649,86 @@ func wbCap(name string, remain, total, capRemain, capTotal float64, exp time.Tim
 		DisplayRemain:   remain,
 		DisplayTotal:    total,
 		DisplayPresent:  true,
+	}
+}
+
+func wbPermutations[T any](rows []T) [][]T {
+	if len(rows) <= 1 {
+		return [][]T{append([]T(nil), rows...)}
+	}
+	var out [][]T
+	for i := range rows {
+		rest := append(append([]T(nil), rows[:i]...), rows[i+1:]...)
+		for _, perm := range wbPermutations(rest) {
+			out = append(out, append([]T{rows[i]}, perm...))
+		}
+	}
+	return out
+}
+
+func TestWorkBuddyRankPackageSelectionOrder(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	e := now.Add(2 * time.Hour)
+	pkg := func(name string, remain, total float64) freetier.PackageCredit {
+		return freetier.PackageCredit{Name: name, Remain: remain, Total: total, ExpiresAt: e}
+	}
+	cases := []struct {
+		name       string
+		rows       []freetier.PackageCredit
+		preferUsed bool
+		wantName   string
+		wantRemain float64
+		wantTotal  float64
+	}{
+		{"same type preferUsed picks used", []freetier.PackageCredit{pkg("Bonus Pack", 100, 100), pkg("Bonus Pack", 10, 100)}, true, "Bonus Pack", 10, 100},
+		{"same type preferUsed false lower remain", []freetier.PackageCredit{pkg("Bonus Pack", 100, 100), pkg("Bonus Pack", 10, 100)}, false, "Bonus Pack", 10, 100},
+		{"mixed preferUsed picks used bonus", []freetier.PackageCredit{pkg("Free Plan Subscription", 100, 100), pkg("Bonus Pack", 10, 100)}, true, "Bonus Pack", 10, 100},
+		{"mixed preferUsed false picks fps pref", []freetier.PackageCredit{pkg("Free Plan Subscription", 100, 100), pkg("Bonus Pack", 10, 100)}, false, "Free Plan Subscription", 100, 100},
+		{"same type usedness beats remain true", []freetier.PackageCredit{pkg("Bonus Pack", 80, 80), pkg("Bonus Pack", 90, 100)}, true, "Bonus Pack", 90, 100},
+		{"same type remain tie-break when false", []freetier.PackageCredit{pkg("Bonus Pack", 80, 80), pkg("Bonus Pack", 90, 100)}, false, "Bonus Pack", 80, 80},
+		{"residual remain before total true", []freetier.PackageCredit{pkg("Bonus Pack", 20, 30), pkg("Bonus Pack", 10, 500)}, true, "Bonus Pack", 10, 500},
+		{"residual remain before total false", []freetier.PackageCredit{pkg("Bonus Pack", 20, 30), pkg("Bonus Pack", 10, 500)}, false, "Bonus Pack", 10, 500},
+		{"residual total finite before inf and nan false", []freetier.PackageCredit{pkg("Bonus Pack", 10, math.NaN()), pkg("Bonus Pack", 10, math.Inf(1)), pkg("Bonus Pack", 10, 100)}, false, "Bonus Pack", 10, 100},
+		{"residual total finite before inf and nan true", []freetier.PackageCredit{pkg("Bonus Pack", 10, math.NaN()), pkg("Bonus Pack", 10, math.Inf(1)), pkg("Bonus Pack", 10, 100)}, true, "Bonus Pack", 10, 100},
+		{"canonical name on exact tie", []freetier.PackageCredit{pkg(" bOnUs PaCk ", 10, 100), pkg("BONUS PACK", 10, 100)}, false, "Bonus Pack", 10, 100},
+		{"non-qualifying rows ignored", []freetier.PackageCredit{
+			{Name: "Bonus Pack", Remain: 0, Total: 100, ExpiresAt: now.Add(time.Minute)},
+			{Name: "Bonus Pack", Remain: 50, Total: 100, ExpiresAt: now.Add(-time.Minute)},
+			pkg("Free Plan Subscription", 5, 100),
+		}, false, "Free Plan Subscription", 5, 100},
+	}
+	for _, tc := range cases {
+		perms := wbPermutations(tc.rows)
+		for i, perm := range perms {
+			got, ok := workBuddyRankPackage(perm, now, tc.preferUsed)
+			if !ok || got.Name != tc.wantName || got.Remain != tc.wantRemain || got.Total != tc.wantTotal || !got.ExpiresAt.Equal(e) {
+				t.Fatalf("%s perm %d preferUsed=%v = %+v %v, want %s %v/%v at %s", tc.name, i, tc.preferUsed, got, ok, tc.wantName, tc.wantRemain, tc.wantTotal, e)
+			}
+		}
+	}
+}
+
+func TestWorkBuddyAccountComparatorIgnoresResidualRemainTotal(t *testing.T) {
+	now := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	e := now.Add(2 * time.Hour)
+	row := func(id string, remain float64, prio int) WorkBuddyObservation {
+		p := freetier.PackageCredit{Name: "Bonus Pack", Remain: remain, Total: 100, ExpiresAt: e}
+		return WorkBuddyObservation{
+			AuthID: id, ObservedAt: now, PackageName: p.Name, Remain: p.Remain, Total: p.Total,
+			ExpiresAt: e, Eligible: true, Priority: prio, Packages: []freetier.PackageCredit{p},
+		}
+	}
+	obs := []WorkBuddyObservation{row("b.json", 10, 50), row("c.json", 20, 100), row("a.json", 50, 100)}
+	for _, preferUsed := range []bool{true, false} {
+		ranked := RankWorkBuddyObservations(obs, now, router.DefaultMaxAge, preferUsed)
+		want := []string{"a.json", "c.json", "b.json"}
+		if len(ranked) != len(want) {
+			t.Fatalf("ranked = %+v, want %v", ranked, want)
+		}
+		for i, id := range want {
+			if ranked[i].Observation.AuthID != id || ranked[i].FillFirst != 100-i {
+				t.Fatalf("preferUsed=%v rank[%d] = %+v, want %s fill-first %d (priority/id only, not remain)", preferUsed, i, ranked[i], id, 100-i)
+			}
+		}
 	}
 }

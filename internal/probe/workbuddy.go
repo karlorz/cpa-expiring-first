@@ -596,6 +596,7 @@ func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, 
 	w.mu.Lock()
 	lastSuccess := cloneWorkBuddyLastSuccessMap(w.workbuddyLastSuccess)
 	abort := w.workbuddyAbort
+	preferUsed := w.ranking.PreferUsed()
 	w.mu.Unlock()
 
 	next := make(map[string]workBuddyGlobalEntry, len(items))
@@ -638,7 +639,7 @@ func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, 
 		listed[item.id] = struct{}{}
 		outcome := outcomes[index]
 		if outcome.ok {
-			obs := workBuddyObservationFromPackages(outcome.id, outcome.observedAt, outcome.packages, outcome.priority)
+			obs := workBuddyObservationFromPackages(outcome.id, outcome.observedAt, outcome.packages, outcome.priority, preferUsed)
 			catalog = append(catalog, obs)
 			lastSuccess[item.id] = workBuddyCleanLastSuccess(obs)
 			remaining := workBuddyQualifyingPackages(outcome.packages, outcome.observedAt)
@@ -667,8 +668,8 @@ func (w *Worker) probeWorkBuddyGlobal(ctx context.Context, client *host.Client, 
 	return next, catalog, lastSuccess
 }
 
-func workBuddyObservationFromPackages(id string, observedAt time.Time, packages []freetier.PackageCredit, priority int) WorkBuddyObservation {
-	pkg, eligible := workBuddyDisplayPackage(packages, observedAt)
+func workBuddyObservationFromPackages(id string, observedAt time.Time, packages []freetier.PackageCredit, priority int, preferUsed bool) WorkBuddyObservation {
+	pkg, eligible := workBuddyDisplayPackage(packages, observedAt, preferUsed)
 	return WorkBuddyObservation{
 		AuthID:      id,
 		ObservedAt:  observedAt,
@@ -682,8 +683,8 @@ func workBuddyObservationFromPackages(id string, observedAt time.Time, packages 
 	}
 }
 
-func workBuddyDisplayPackage(packages []freetier.PackageCredit, now time.Time) (freetier.PackageCredit, bool) {
-	if best, found := workBuddyRankPackage(packages, now); found {
+func workBuddyDisplayPackage(packages []freetier.PackageCredit, now time.Time, preferUsed bool) (freetier.PackageCredit, bool) {
+	if best, found := workBuddyRankPackage(packages, now, preferUsed); found {
 		return best, true
 	}
 	var fallback freetier.PackageCredit
@@ -696,6 +697,9 @@ func workBuddyDisplayPackage(packages []freetier.PackageCredit, now time.Time) (
 			fallback = pkg
 			has = true
 		}
+	}
+	if has {
+		fallback.Name = WorkBuddyRemainingBarNames[workBuddyPackagePref(fallback.Name)]
 	}
 	return fallback, false
 }
@@ -761,7 +765,7 @@ func (w *Worker) selectWorkBuddyGlobalExpiry(candidates []pluginapi.SchedulerAut
 		if entry.observedAt.IsZero() || now.Sub(entry.observedAt) > maxAge {
 			continue
 		}
-		pkg, okPkg := workBuddyRankPackage(entry.packages, now)
+		pkg, okPkg := workBuddyRankPackage(entry.packages, now, preferUsed)
 		if !okPkg {
 			continue
 		}

@@ -155,21 +155,49 @@ func WorkBuddyConsolePackages(o WorkBuddyObservation) []freetier.PackageCredit {
 	return out
 }
 
-func workBuddyRankPackageLess(a, b freetier.PackageCredit) bool {
+func workBuddyRankPackageLess(a, b freetier.PackageCredit, preferUsed bool) bool {
 	if !a.ExpiresAt.Equal(b.ExpiresAt) {
 		return a.ExpiresAt.Before(b.ExpiresAt)
 	}
-	return workBuddyPackagePref(a.Name) < workBuddyPackagePref(b.Name)
+	if preferUsed {
+		if au, bu := workBuddyPackageUsed(a), workBuddyPackageUsed(b); au != bu {
+			return au
+		}
+	}
+	if ap, bp := workBuddyPackagePref(a.Name), workBuddyPackagePref(b.Name); ap != bp {
+		return ap < bp
+	}
+	if workBuddyNumericLess(a.Remain, b.Remain) {
+		return true
+	}
+	if workBuddyNumericLess(b.Remain, a.Remain) {
+		return false
+	}
+	return workBuddyNumericLess(a.Total, b.Total)
 }
 
-func workBuddyRankPackage(packages []freetier.PackageCredit, now time.Time) (freetier.PackageCredit, bool) {
+// workBuddyNumericLess orders numbers ascending with NaN after all non-NaN values.
+func workBuddyNumericLess(a, b float64) bool {
+	if math.IsNaN(a) {
+		return false
+	}
+	if math.IsNaN(b) {
+		return true
+	}
+	return a < b
+}
+
+func workBuddyRankPackage(packages []freetier.PackageCredit, now time.Time, preferUsed bool) (freetier.PackageCredit, bool) {
 	var best freetier.PackageCredit
 	found := false
 	for _, pkg := range workBuddyQualifyingPackages(packages, now) {
-		if !found || workBuddyRankPackageLess(pkg, best) {
+		if !found || workBuddyRankPackageLess(pkg, best, preferUsed) {
 			best = pkg
 			found = true
 		}
+	}
+	if found {
+		best.Name = WorkBuddyRemainingBarNames[workBuddyPackagePref(best.Name)]
 	}
 	return best, found
 }
@@ -188,7 +216,7 @@ func workBuddyObservationFresh(o WorkBuddyObservation, now time.Time, maxAge tim
 	return now.Sub(o.ObservedAt) <= maxAge
 }
 
-func workBuddyRankPackageFromObservation(o WorkBuddyObservation, now time.Time, maxAge time.Duration) (freetier.PackageCredit, bool) {
+func workBuddyRankPackageFromObservation(o WorkBuddyObservation, now time.Time, maxAge time.Duration, preferUsed bool) (freetier.PackageCredit, bool) {
 	if !workBuddyThisCycleSuccess(o) {
 		return freetier.PackageCredit{}, false
 	}
@@ -196,7 +224,7 @@ func workBuddyRankPackageFromObservation(o WorkBuddyObservation, now time.Time, 
 		return freetier.PackageCredit{}, false
 	}
 	if len(o.Packages) > 0 {
-		return workBuddyRankPackage(o.Packages, now)
+		return workBuddyRankPackage(o.Packages, now, preferUsed)
 	}
 	pkg := freetier.PackageCredit{Name: o.PackageName, Remain: o.Remain, Total: o.Total, ExpiresAt: o.ExpiresAt}
 	if o.Qualifies(now, maxAge) {
@@ -272,11 +300,11 @@ func RankWorkBuddyObservations(obs []WorkBuddyObservation, now time.Time, maxAge
 			continue
 		}
 		observation.Packages = cloneWorkBuddyPackages(observation.Packages)
-		pkg, eligible := workBuddyRankPackageFromObservation(observation, now, maxAge)
+		pkg, eligible := workBuddyRankPackageFromObservation(observation, now, maxAge, preferUsed)
 		if !eligible {
 			pkg = freetier.PackageCredit{Name: observation.PackageName, Remain: observation.Remain, Total: observation.Total, ExpiresAt: observation.ExpiresAt}
 			if len(observation.Packages) > 0 {
-				if fallback, _ := workBuddyDisplayPackage(observation.Packages, now); fallback.Name != "" {
+				if fallback, _ := workBuddyDisplayPackage(observation.Packages, now, preferUsed); fallback.Name != "" {
 					pkg = fallback
 				}
 			}
